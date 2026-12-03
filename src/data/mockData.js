@@ -1368,9 +1368,9 @@ export const initialBookings = [
     discount: 0,
     finalAmount: 200000,
     status: "paid",
-    customerName: "hádsjadsa",
-    customerEmail: "schu1325@gmail.com",
-    customerPhone: "0962744848",
+    customerName: "Khách Hàng Demo",
+    customerEmail: "khachhang@cinevite.demo",
+    customerPhone: "0900000000",
     createdAt: "2026-09-15T09:30:00.000Z",
   },
   {
@@ -1389,9 +1389,9 @@ export const initialBookings = [
     discount: 0,
     finalAmount: 160000,
     status: "paid",
-    customerName: "Chu Thiên Sơn",
-    customerEmail: "thiensonadmin@gmail.com",
-    customerPhone: "0962744848",
+    customerName: "Quản Trị Viên Demo",
+    customerEmail: "admin@cinevite.demo",
+    customerPhone: "0900000000",
     createdAt: "2026-09-15T10:15:00.000Z",
   }
 ];
@@ -1399,17 +1399,17 @@ export const initialBookings = [
 export const defaultUsers = [
   {
     id: "u_customer",
-    name: "hádsjadsa",
-    email: "schu1325@gmail.com",
-    phone: "0962744848",
+    name: "Khách Hàng Demo",
+    email: "khachhang@cinevite.demo",
+    phone: "0900000000",
     role: "customer",
     address: "Hà Nội, Việt Nam",
   },
   {
     id: "u_admin",
-    name: "Chu Thiên Sơn (Admin)",
-    email: "thiensonadmin@gmail.com",
-    phone: "0962744848",
+    name: "Quản Trị Viên Demo",
+    email: "admin@cinevite.demo",
+    phone: "0900000000",
     role: "superadmin",
     address: "Hà Nội, Việt Nam",
   },
@@ -1417,7 +1417,7 @@ export const defaultUsers = [
     id: "u_superadmin",
     name: "CineVite Super Admin",
     email: "admin@cinevite.local",
-    phone: "0962744848",
+    phone: "0900000000",
     role: "superadmin",
     address: "Hà Nội, Việt Nam",
   }
@@ -1484,9 +1484,9 @@ export const addStoredBooking = (booking) => {
   return updated;
 };
 
-// Seed booking ban đầu cho schu1325@gmail.com nếu chưa có
+// Seed booking ban đầu cho khachhang@cinevite.demo nếu chưa có
 try {
-  const seedKey = "booking_history_schu1325@gmail.com";
+  const seedKey = "booking_history_khachhang@cinevite.demo";
   if (!localStorage.getItem(seedKey)) {
     localStorage.setItem(seedKey, JSON.stringify([initialBookings[0]]));
   }

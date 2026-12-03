@@ -135,7 +135,7 @@ const AdminLogin = ({ onLogin }) => {
           Email / Tài khoản
           <input
             type="text"
-            placeholder="thiensonadmin@gmail.com"
+            placeholder="admin@cinevite.demo"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -160,17 +160,17 @@ const AdminLogin = ({ onLogin }) => {
             className="btn btn-secondary"
             style={{ fontSize: "0.85rem", width: "100%" }}
             onClick={async () => {
-              setEmail("thiensonadmin@gmail.com");
+              setEmail("admin@cinevite.demo");
               setPassword("admin123");
               try {
-                const u = await login("thiensonadmin@gmail.com", "admin123");
+                const u = await login("admin@cinevite.demo", "admin123");
                 onLogin(u);
               } catch (err) {
                 setError(err.message);
               }
             }}
           >
-            ⚡ Đăng nhập nhanh Admin (thiensonadmin@gmail.com)
+            ⚡ Đăng nhập nhanh Admin (admin@cinevite.demo)
           </button>
         </div>
       </form>

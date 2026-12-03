@@ -26,8 +26,8 @@ npm run dev
 
 | Vai trò | Email đăng nhập | Mật khẩu | Chức năng chính |
 | :--- | :--- | :--- | :--- |
-| **Khách hàng** | `schu1325@gmail.com` | `123456` | Xem phim, chọn ghế xem phim, nhận mã QR vé, xem lịch sử đặt vé |
-| **Quản trị viên** | `thiensonadmin@gmail.com` | `123456` | Quản lý phim, suất chiếu, phòng rạp, thống kê doanh thu, duyệt vé |
+| **Khách hàng** | `khachhang@cinevite.demo` | `123456` | Xem phim, chọn ghế xem phim, nhận mã QR vé, xem lịch sử đặt vé |
+| **Quản trị viên** | `admin@cinevite.demo` | `123456` | Quản lý phim, suất chiếu, phòng rạp, thống kê doanh thu, duyệt vé |
 | **Quản trị cấp cao** | `admin@cinevite.local` | `admin123` | Toàn quyền cấu hình hệ thống CineVite |
 
 *(Trên các trang Đăng nhập và Đăng nhập Quản trị đều có nút bấm đăng nhập nhanh 1 chạm để thuận tiện chấm thi và bảo vệ đồ án).*
@@ -41,8 +41,8 @@ npm run dev
 
 ## 🔍 Tra Cứu Đơn Hàng Mẫu (Tại trang Tra Cứu Vé)
 - Mã vé mẫu: `CVCDFC0704`
-- Email tra cứu: `schu1325@gmail.com`
-- SĐT tra cứu: `0962744848`
+- Email tra cứu: `khachhang@cinevite.demo`
+- SĐT tra cứu: `0900000000`
 
 ---
 

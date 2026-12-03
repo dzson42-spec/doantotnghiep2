@@ -79,8 +79,8 @@ const handleMockApi = (path, options = {}) => {
       finalAmount: body.booking?.finalAmount || body.booking?.totalPrice || 0,
       status: body.paymentMethod === "cash" ? "pending" : "paid",
       customerName: body.customer?.name || "Khách hàng",
-      customerEmail: body.customer?.email || "schu1325@gmail.com",
-      customerPhone: body.customer?.phone || "0962744848",
+      customerEmail: body.customer?.email || "khachhang@cinevite.demo",
+      customerPhone: body.customer?.phone || "0900000000",
       createdAt: new Date().toISOString(),
     };
     addStoredBooking(newBooking);
@@ -148,16 +148,16 @@ export const login = async (identifier, password) => {
   // Fallback: Tìm hoặc tạo tài khoản mock theo đúng báo cáo
   let user = null;
   const lower = (identifier || "").toLowerCase().trim();
-  if (lower === "schu1325@gmail.com") {
+  if (lower === "khachhang@cinevite.demo") {
     user = defaultUsers[0];
-  } else if (lower === "thiensonadmin@gmail.com" || lower === "admin@cinevite.local") {
+  } else if (lower === "admin@cinevite.demo" || lower === "admin@cinevite.local") {
     user = defaultUsers[1];
   } else {
     user = {
       id: "u_" + Date.now(),
       name: identifier.split("@")[0] || "Người dùng",
       email: identifier,
-      phone: "0962744848",
+      phone: "0900000000",
       role: "customer",
     };
   }
@@ -184,7 +184,7 @@ export const register = async (name, email, password, phone) => {
     id: "u_" + Date.now(),
     name: name || "Khách hàng",
     email,
-    phone: phone || "0962744848",
+    phone: phone || "0900000000",
     role: "customer",
   };
   localStorage.setItem("cinevite_access_token", "mock_token_" + Date.now());
@@ -274,7 +274,7 @@ export const adminLogin = async (identifier, password) => {
       id: "u_admin_" + Date.now(),
       name: identifier.split("@")[0] || "Quản trị viên",
       email: identifier,
-      phone: "0962744848",
+      phone: "0900000000",
       role: "superadmin",
     };
   }

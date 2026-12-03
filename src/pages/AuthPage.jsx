@@ -266,11 +266,11 @@ const AuthPage = () => {
               onClick={() => {
                 setIsLogin(true);
                 setIsForgotPassword(false);
-                setEmail("schu1325@gmail.com");
+                setEmail("khachhang@cinevite.demo");
                 setPassword("123456");
               }}
             >
-              👤 Demo Khách (schu1325)
+              👤 Demo Khách (khachhang)
             </button>
             <button
               type="button"
@@ -279,11 +279,11 @@ const AuthPage = () => {
               onClick={() => {
                 setIsLogin(true);
                 setIsForgotPassword(false);
-                setEmail("thiensonadmin@gmail.com");
+                setEmail("admin@cinevite.demo");
                 setPassword("admin123");
               }}
             >
-              ⚡ Demo Admin (thiensonadmin)
+              ⚡ Demo Admin (admin)
             </button>
           </div>
 
