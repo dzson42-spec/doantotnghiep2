@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Star, Clock, Ticket } from 'lucide-react';
-import { getStoredMovies, initialMovies, extractYoutubeId } from '../data/mockData';
+import { getStoredMovies, initialMovies, extractYoutubeId, isVietnameseMovie } from '../data/mockData';
 import MovieCard from '../components/MovieCard';
 import ImgWithFallback from '../components/ImgWithFallback';
 import TrailerModal from '../components/TrailerModal';
@@ -26,6 +26,7 @@ const Home = () => {
   const safeMovies = Array.isArray(moviesList) && moviesList.length > 0 ? moviesList : initialMovies;
   const showingMovies = safeMovies.filter(m => m?.status === 'showing');
   const upcomingMovies = safeMovies.filter(m => m?.status === 'upcoming');
+  const vietnameseMovies = safeMovies.filter(isVietnameseMovie);
   const [isTrailerOpen, setIsTrailerOpen] = useState(false);
   
   // Extract Youtube ID from trailerUrl
@@ -127,8 +128,20 @@ const Home = () => {
       {/* Movies List Section */}
       <section className="container section">
         <div className="section-header">
+          <h2 className="section-title">Phim Việt Nam Nổi Bật</h2>
+          <Link to="/movies?country=vietnam" className="section-link">Xem tất cả phim Việt</Link>
+        </div>
+        <div className="movies-grid">
+          {vietnameseMovies.map(movie => (
+            <MovieCard key={movie.id || movie._id} movie={movie} />
+          ))}
+        </div>
+      </section>
+
+      <section className="container section">
+        <div className="section-header">
           <h2 className="section-title">Phim Đang Chiếu</h2>
-          <Link to="/movies" className="section-link">Xem tất cả</Link>
+          <Link to="/movies?status=showing" className="section-link">Xem tất cả</Link>
         </div>
         <div className="movies-grid">
           {showingMovies.map(movie => (
@@ -140,7 +153,7 @@ const Home = () => {
       <section className="container section">
         <div className="section-header">
           <h2 className="section-title">Phim Sắp Chiếu</h2>
-          <Link to="/movies" className="section-link">Xem tất cả</Link>
+          <Link to="/movies?status=upcoming" className="section-link">Xem tất cả</Link>
         </div>
         <div className="movies-grid">
           {upcomingMovies.map(movie => (

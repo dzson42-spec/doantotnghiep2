@@ -94,6 +94,13 @@ const Header = () => {
             Phim Đang Chiếu
           </Link>
           <Link
+            to="/movies?country=vietnam"
+            className="nav-link"
+            onClick={() => setIsMenuOpen(false)}
+          >
+            Phim Việt
+          </Link>
+          <Link
             to="/theaters"
             className="nav-link"
             onClick={() => setIsMenuOpen(false)}
