@@ -4,6 +4,7 @@ import { CheckCircle, ArrowLeft, Loader2, Sparkles, Tag, Check } from "lucide-re
 import { QRCodeSVG } from "qrcode.react";
 import ImgWithFallback from "../components/ImgWithFallback";
 import { apiRequest, register, validatePromotion, claimGuestBooking } from "../lib/api";
+import { validatePasswordPolicy } from "../utils/passwordPolicy";
 import { addStoredBooking } from "../data/mockData";
 import "./Checkout.css";
 
@@ -167,8 +168,9 @@ const Checkout = () => {
 
   const handleOneClickRegister = async (e) => {
     e.preventDefault();
-    if (!oneClickPassword || oneClickPassword.length < 6) {
-      setOneClickError("Mật khẩu cần tối thiểu 6 ký tự");
+    const passwordErr = validatePasswordPolicy(oneClickPassword);
+    if (passwordErr) {
+      setOneClickError(passwordErr);
       return;
     }
     setOneClickLoading(true);

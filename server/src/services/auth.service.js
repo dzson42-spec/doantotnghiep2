@@ -1,16 +1,18 @@
-import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import User from "../models/User.js";
+import jwt from "jsonwebtoken";
+import * as userRepo from "../repositories/user.repository.js";
+import { sendPasswordResetEmail } from "../utils/mailer.js";
 
-const generateTokens = (userId) => {
+const generateTokens = (user) => {
   const accessToken = jwt.sign(
-    { id: userId },
+    { id: user.id, role: user.role },
     process.env.JWT_ACCESS_SECRET || "default_jwt_secret_please_change",
     { expiresIn: process.env.JWT_ACCESS_EXPIRES || "15m" },
   );
 
   const refreshToken = jwt.sign(
-    { id: userId },
+    { id: user.id },
     process.env.JWT_REFRESH_SECRET || "default_refresh_secret_please_change",
     { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "7d" },
   );
@@ -22,40 +24,34 @@ export const register = async (userData) => {
   const { name, email, phone, password } = userData;
 
   const normalizedEmail = email ? email.toLowerCase().trim() : "";
-  const existingEmail = await User.findOne({ email: normalizedEmail });
-  if (existingEmail) {
+  const cleanedPhone =
+    phone && typeof phone === "string" && phone.trim().length > 0 ? phone.trim() : undefined;
+
+  const duplicate = await userRepo.existsByEmailOrPhone(normalizedEmail, cleanedPhone);
+  if (duplicate === "email") {
     const error = new Error("Email này đã được sử dụng");
     error.statusCode = 400;
     throw error;
   }
-
-  const cleanedPhone =
-    phone && typeof phone === "string" && phone.trim().length > 0
-      ? phone.trim()
-      : undefined;
-
-  if (cleanedPhone) {
-    const existingPhone = await User.findOne({ phone: cleanedPhone });
-    if (existingPhone) {
-      const error = new Error("Số điện thoại này đã được sử dụng");
-      error.statusCode = 400;
-      throw error;
-    }
+  if (duplicate === "phone") {
+    const error = new Error("Số điện thoại này đã được sử dụng");
+    error.statusCode = 400;
+    throw error;
   }
 
-  const user = new User({
+  const passwordHash = await bcrypt.hash(password, 10);
+  const user = await userRepo.createUser({
     name: name?.trim(),
     email: normalizedEmail,
-    ...(cleanedPhone ? { phone: cleanedPhone } : {}),
-    passwordHash: password, // Pre-save hook will hash this
+    phone: cleanedPhone,
+    passwordHash,
+    role: "user",
   });
 
-  const { accessToken, refreshToken } = generateTokens(user._id);
-  user.refreshTokens.push(refreshToken);
-  await user.save();
+  const { accessToken, refreshToken } = generateTokens(user);
+  await userRepo.saveRefreshToken(user.id, refreshToken);
 
-  const userObj = user.toJSON();
-  return { user: userObj, accessToken, refreshToken };
+  return { user, accessToken, refreshToken };
 };
 
 export const login = async (identifier, password) => {
@@ -70,43 +66,36 @@ export const login = async (identifier, password) => {
     : identifier.trim();
   const candidates = [normalizedIdentifier];
   if (normalizedIdentifier.endsWith("@gmail")) {
-    candidates.push(normalizedIdentifier + ".com");
+    candidates.push(`${normalizedIdentifier}.com`);
   } else if (normalizedIdentifier.endsWith("@gmail.com")) {
     candidates.push(normalizedIdentifier.replace(/@gmail\.com$/, "@gmail"));
   }
-  const user = await User.findOne({
-    $or: [{ email: { $in: candidates } }, { phone: normalizedIdentifier }],
-  }).select("+passwordHash");
-  if (!user || !user.isActive) {
+
+  const user = await userRepo.findByEmailOrPhoneWithPassword(candidates, normalizedIdentifier);
+  if (!user || !user.isActive || !user.passwordHash) {
     const error = new Error("Email/Số điện thoại hoặc mật khẩu không chính xác");
     error.statusCode = 401;
     throw error;
   }
 
-  const isMatch = await user.comparePassword(password);
+  const isMatch = await bcrypt.compare(password, user.passwordHash);
   if (!isMatch) {
     const error = new Error("Email/Số điện thoại hoặc mật khẩu không chính xác");
     error.statusCode = 401;
     throw error;
   }
 
-  const { accessToken, refreshToken } = generateTokens(user._id);
+  await userRepo.updateLastLogin(user.id);
+  const sanitizedUser = await userRepo.findById(user.id);
+  const { accessToken, refreshToken } = generateTokens(sanitizedUser);
+  await userRepo.saveRefreshToken(sanitizedUser.id, refreshToken);
 
-  user.refreshTokens.push(refreshToken);
-  user.lastLogin = new Date();
-  await user.save();
-
-  const userObj = user.toJSON();
-  return { user: userObj, accessToken, refreshToken };
+  return { user: sanitizedUser, accessToken, refreshToken };
 };
 
 export const logout = async (userId, refreshToken) => {
-  const user = await User.findById(userId);
-  if (user) {
-    user.refreshTokens = user.refreshTokens.filter(
-      (token) => token !== refreshToken,
-    );
-    await user.save();
+  if (userId && refreshToken) {
+    await userRepo.deleteRefreshToken(userId, refreshToken);
   }
 };
 
@@ -122,15 +111,14 @@ export const refreshToken = async (token) => {
       token,
       process.env.JWT_REFRESH_SECRET || "default_refresh_secret_please_change",
     );
-    const user = await User.findById(decoded.id);
-
-    if (!user || !user.refreshTokens.includes(token)) {
-      throw new Error();
+    const user = await userRepo.findById(decoded.id);
+    const isValid = user && user.isActive && (await userRepo.hasValidRefreshToken(user.id, token));
+    if (!isValid) {
+      throw new Error("Invalid refresh token");
     }
 
-    // Generate new access token
     const accessToken = jwt.sign(
-      { id: user._id },
+      { id: user.id, role: user.role },
       process.env.JWT_ACCESS_SECRET || "default_jwt_secret_please_change",
       { expiresIn: process.env.JWT_ACCESS_EXPIRES || "15m" },
     );
@@ -144,94 +132,81 @@ export const refreshToken = async (token) => {
 };
 
 export const forgotPassword = async (email) => {
-  const user = await User.findOne({ email });
+  const normalizedEmail = String(email || "").toLowerCase().trim();
+  const user = await userRepo.findByEmailOrPhoneWithPassword([normalizedEmail], null);
+
+  // Never leak whether email exists; only send email if user exists
   if (!user) {
-    const error = new Error("User not found");
-    error.statusCode = 404;
-    throw error;
+    return { sent: true };
   }
 
   const resetToken = crypto.randomBytes(32).toString("hex");
-  const hashedToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
+  const hashedToken = crypto.createHash("sha256").update(resetToken).digest("hex");
+  const expiresAtMs = Date.now() + 10 * 60 * 1000;
 
-  user.passwordResetToken = hashedToken;
-  user.passwordResetExpires = Date.now() + 10 * 60 * 1000; // 10 minutes
-  await user.save();
+  await userRepo.setPasswordResetToken(user.id, hashedToken, expiresAtMs);
+  await sendPasswordResetEmail({
+    to: user.email,
+    name: user.name,
+    resetToken,
+  });
 
-  // In a real app, send email here
-  return resetToken;
+  return { sent: true };
 };
 
 export const resetPassword = async (token, newPassword) => {
-  const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
-
-  const user = await User.findOne({
-    passwordResetToken: hashedToken,
-    passwordResetExpires: { $gt: Date.now() },
-  });
+  const hashedToken = crypto.createHash("sha256").update(String(token || "").trim()).digest("hex");
+  const user = await userRepo.findByValidResetToken(hashedToken);
 
   if (!user) {
-    const error = new Error("Token is invalid or has expired");
+    const error = new Error("Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn");
     error.statusCode = 400;
     throw error;
   }
 
-  user.passwordHash = newPassword;
-  user.passwordResetToken = undefined;
-  user.passwordResetExpires = undefined;
-  // Invalidate all existing refresh tokens so user has to login again on all devices
-  user.refreshTokens = [];
-  await user.save();
+  const newPasswordHash = await bcrypt.hash(newPassword, 10);
+  await userRepo.updatePasswordAndClearReset(user.id, newPasswordHash);
 };
 
 export const getProfile = async (userId) => {
-  const user = await User.findById(userId);
+  const user = await userRepo.findById(userId);
   if (!user) {
     const error = new Error("User not found");
     error.statusCode = 404;
     throw error;
   }
-  return user.toJSON();
+  return user;
 };
 
 export const updateProfile = async (userId, data) => {
   const allowedFields = ["name", "phone", "address", "avatar"];
   const updates = Object.fromEntries(
-    allowedFields
-      .filter((field) => data[field] !== undefined)
-      .map((field) => [field, data[field]]),
+    allowedFields.filter((field) => data[field] !== undefined).map((field) => [field, data[field]]),
   );
-  const user = await User.findByIdAndUpdate(userId, updates, {
-    new: true,
-    runValidators: true,
-  });
+  const user = await userRepo.updateProfile(userId, updates);
   if (!user) {
     const error = new Error("User not found");
     error.statusCode = 404;
     throw error;
   }
-  return user.toJSON();
+  return user;
 };
 
 export const changePassword = async (userId, currentPassword, newPassword) => {
-  const user = await User.findById(userId).select("+passwordHash");
+  const user = await userRepo.findByIdWithPassword(userId);
   if (!user) {
     const error = new Error("User not found");
     error.statusCode = 404;
     throw error;
   }
 
-  const isMatch = await user.comparePassword(currentPassword);
+  const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
   if (!isMatch) {
-    const error = new Error("Incorrect current password");
+    const error = new Error("Mật khẩu hiện tại không chính xác");
     error.statusCode = 401;
     throw error;
   }
 
-  user.passwordHash = newPassword;
-  // Optional: Invalidate other sessions
-  await user.save();
+  const newPasswordHash = await bcrypt.hash(newPassword, 10);
+  await userRepo.updatePasswordAndClearReset(user.id, newPasswordHash);
 };

@@ -2,25 +2,12 @@ import React, { useState, useEffect } from "react";
 import { ArrowLeft, Film, Eye, EyeOff, Check, X, Loader2 } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { forgotPassword, login, register, resetPassword } from "../lib/api";
+import {
+  PASSWORD_RULES,
+  getPasswordStrength,
+  validatePasswordPolicy,
+} from "../utils/passwordPolicy";
 import "./AuthPage.css";
-
-const PASSWORD_RULES = [
-  { id: 'length', label: 'Ít nhất 8 ký tự', test: (p) => p.length >= 8 },
-  { id: 'lower', label: 'Chứa chữ thường (a-z)', test: (p) => /[a-z]/.test(p) },
-  { id: 'upper', label: 'Chứa chữ hoa (A-Z)', test: (p) => /[A-Z]/.test(p) },
-  { id: 'number', label: 'Chứa số (0-9)', test: (p) => /\d/.test(p) },
-  { id: 'special', label: 'Chứa ký tự đặc biệt (!@#$...)', test: (p) => /[^A-Za-z0-9]/.test(p) },
-];
-
-const getPasswordStrength = (password) => {
-  if (!password) return { score: 0, label: '', color: '' };
-  const passed = PASSWORD_RULES.filter((r) => r.test(password)).length;
-  if (passed <= 1) return { score: 1, label: 'Rất yếu', color: 'var(--strength-very-weak, #ef4444)' };
-  if (passed === 2) return { score: 2, label: 'Yếu', color: 'var(--strength-weak, #f97316)' };
-  if (passed === 3) return { score: 3, label: 'Trung bình', color: 'var(--strength-fair, #eab308)' };
-  if (passed === 4) return { score: 4, label: 'Mạnh', color: 'var(--strength-strong, #22c55e)' };
-  return { score: 5, label: 'Rất mạnh', color: 'var(--strength-very-strong, #16a34a)' };
-};
 
 const AuthPage = () => {
   const navigate = useNavigate();
@@ -41,7 +28,8 @@ const AuthPage = () => {
   const [fieldErrors, setFieldErrors] = useState({});
   const [message, setMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [resetToken, setResetToken] = useState("");
+  const [resetToken, setResetToken] = useState(searchParams.get("token") || "");
+  const [isResetStep, setIsResetStep] = useState(Boolean(searchParams.get("token")));
   const [resetPasswordValue, setResetPasswordValue] = useState("");
 
   // Redirect if already logged in
@@ -84,8 +72,9 @@ const AuthPage = () => {
     if (phone && !/^(0|\+84)[0-9]{9,10}$/.test(phone.replace(/\s/g, ''))) {
       errors.phone = "Số điện thoại không hợp lệ";
     }
-    if (!password || password.length < 6) {
-      errors.password = "Mật khẩu phải có ít nhất 6 ký tự";
+    const passwordErr = validatePasswordPolicy(password);
+    if (passwordErr) {
+      errors.password = passwordErr;
     }
     if (password !== confirmPassword) {
       errors.confirmPassword = "Mật khẩu xác nhận không khớp";
@@ -137,9 +126,9 @@ const AuthPage = () => {
     setMessage("");
     setIsSubmitting(true);
     try {
-      const token = await forgotPassword(email);
-      setResetToken(token);
-      setMessage(`Mã đặt lại mật khẩu (demo local): ${token}`);
+      const serverMsg = await forgotPassword(email);
+      setIsResetStep(true);
+      setMessage(serverMsg);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -151,10 +140,18 @@ const AuthPage = () => {
     event.preventDefault();
     setError("");
     setMessage("");
+    const passwordErr = validatePasswordPolicy(resetPasswordValue);
+    if (passwordErr) {
+      setError(passwordErr);
+      return;
+    }
     setIsSubmitting(true);
     try {
       await resetPassword(resetToken, resetPasswordValue);
       setMessage("Đổi mật khẩu thành công. Bạn có thể đăng nhập lại.");
+      setIsResetStep(false);
+      setIsForgotPassword(false);
+      setIsLogin(true);
       setResetToken("");
       setResetPasswordValue("");
     } catch (err) {
@@ -162,26 +159,6 @@ const AuthPage = () => {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleSocialLogin = (provider) => {
-    setError("");
-    const mockUser = {
-      id: Date.now(),
-      name: `Tài khoản ${provider}`,
-      email: `user.${provider.toLowerCase()}@cinevite.vn`,
-      role: "user",
-    };
-    localStorage.setItem("currentUser", JSON.stringify(mockUser));
-    localStorage.setItem("cinevite_access_token", `mock_${provider.toLowerCase()}_token`);
-    if (rememberMe) {
-      localStorage.setItem("cinevite_remember_me", "true");
-    }
-    window.dispatchEvent(new Event("authChange"));
-    setMessage(`Đăng nhập thành công với ${provider}! Đang chuyển hướng...`);
-    setTimeout(() => {
-      navigate("/");
-    }, 600);
   };
 
   const switchMode = () => {
@@ -192,6 +169,7 @@ const AuthPage = () => {
     setConfirmPassword("");
     if (isForgotPassword) {
       setIsForgotPassword(false);
+      setIsResetStep(false);
       setIsLogin(true);
       setResetToken("");
       setResetPasswordValue("");
@@ -210,7 +188,7 @@ const AuthPage = () => {
   const submitLabel = isSubmitting
     ? "Đang xử lý..."
     : isForgotPassword
-      ? resetToken
+      ? isResetStep
         ? "Đổi mật khẩu"
         : "Gửi mã đặt lại"
       : isLogin
@@ -257,41 +235,11 @@ const AuthPage = () => {
             </div>
           )}
 
-          {/* Quick Demo Test Buttons */}
-          <div style={{ display: "flex", gap: "8px", marginBottom: "1.2rem" }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: "0.8rem", padding: "6px 10px", flex: 1 }}
-              onClick={() => {
-                setIsLogin(true);
-                setIsForgotPassword(false);
-                setEmail("khachhang@cinevite.demo");
-                setPassword("123456");
-              }}
-            >
-              👤 Demo Khách (khachhang)
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: "0.8rem", padding: "6px 10px", flex: 1 }}
-              onClick={() => {
-                setIsLogin(true);
-                setIsForgotPassword(false);
-                setEmail("admin@cinevite.demo");
-                setPassword("admin123");
-              }}
-            >
-              ⚡ Demo Admin (admin)
-            </button>
-          </div>
-
           <form
             className="auth-form"
             onSubmit={
               isForgotPassword
-                ? resetToken
+                ? isResetStep
                   ? handleResetPassword
                   : handleForgotPassword
                 : handleSubmit
@@ -352,24 +300,25 @@ const AuthPage = () => {
             </div>
 
             {/* --- Forgot Password: Reset Token --- */}
-            {isForgotPassword && resetToken && (
+            {isForgotPassword && isResetStep && (
               <div className="form-group">
-                <label htmlFor="reset-token">Mã đặt lại</label>
+                <label htmlFor="reset-token">Mã đặt lại (từ email)</label>
                 <input
                   id="reset-token"
+                  placeholder="Nhập mã đặt lại đã gửi qua email"
                   value={resetToken}
                   onChange={(e) => setResetToken(e.target.value)}
                   required
                 />
               </div>
             )}
-            {isForgotPassword && resetToken && (
+            {isForgotPassword && isResetStep && (
               <div className="form-group">
                 <label htmlFor="reset-password">Mật khẩu mới</label>
                 <input
                   id="reset-password"
                   type="password"
-                  placeholder="Tối thiểu 8 ký tự"
+                  placeholder="Tối thiểu 8 ký tự, gồm hoa, thường, số, ký tự đặc biệt"
                   value={resetPasswordValue}
                   onChange={(e) => setResetPasswordValue(e.target.value)}
                   required
@@ -499,61 +448,6 @@ const AuthPage = () => {
             </button>
           )}
 
-          {/* Social Logins */}
-          {!isForgotPassword && (
-            <div className="auth-social-section">
-              <div className="auth-divider">
-                <span>Hoặc tiếp tục với</span>
-              </div>
-              <div className="auth-social-buttons">
-                <button
-                  type="button"
-                  className="social-btn google-btn"
-                  onClick={() => handleSocialLogin("Google")}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24">
-                    <path
-                      fill="#EA4335"
-                      d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.4l3.7 2.9C6.5 7.4 9 5 12 5z"
-                    />
-                    <path
-                      fill="#4285F4"
-                      d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.7l3.7 2.9c2.2-2 3.7-5 3.7-8.8z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.6 14.7c-.2-.7-.4-1.5-.4-2.7 0-1.1.2-2 .4-2.7L1.9 6.4C.7 8.8 0 10.8 0 12c0 1.2.7 3.2 1.9 5.6l3.7-2.9z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2.4-6.4-5.3L1.9 16C3.7 19.8 7.5 23 12 23z"
-                    />
-                  </svg>
-                  <span>Google</span>
-                </button>
-                <button
-                  type="button"
-                  className="social-btn facebook-btn"
-                  onClick={() => handleSocialLogin("Facebook")}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="#1877F2">
-                    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-                  </svg>
-                  <span>Facebook</span>
-                </button>
-                <button
-                  type="button"
-                  className="social-btn apple-btn"
-                  onClick={() => handleSocialLogin("Apple")}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.37c.61-.75 1.04-1.8 0.92-2.87-.93.04-2.02.63-2.66 1.39-.56.65-.96 1.7-.84 2.72 1.04.08 2.05-.56 2.58-1.24z" />
-                  </svg>
-                  <span>Apple</span>
-                </button>
-              </div>
-            </div>
-          )}
           <p className="auth-switch">
             {isForgotPassword
               ? "Đã nhớ mật khẩu? "

@@ -9,5 +9,11 @@ export default defineConfig({
     strictPort: true,
     host: '0.0.0.0',
     open: true,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:5000',
+        changeOrigin: true,
+      },
+    },
   },
 })

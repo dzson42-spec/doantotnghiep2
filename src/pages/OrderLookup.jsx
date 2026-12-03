@@ -16,8 +16,8 @@ const OrderLookup = () => {
   const handleLookup = async (codeToUse, contactToUse) => {
     const c = (codeToUse || bookingCode).trim();
     const ct = (contactToUse || contact).trim();
-    if (!c && !ct) {
-      setError("Vui lòng nhập Mã đặt vé hoặc Số điện thoại/Email");
+    if (!c || !ct) {
+      setError("Vui lòng nhập đầy đủ cả Mã đặt vé và Email hoặc Số điện thoại");
       return;
     }
     setLoading(true);

@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { Booking, Seat, Showtime } from "../models/index.js";
+import * as bookingRepo from "../repositories/booking.repository.js";
 
 const ACTIVE_STATUSES = ["held", "pending", "paid", "confirmed"];
 
@@ -234,16 +235,19 @@ export const mockPayBooking = async (bookingId, user, method = "cash") => {
 };
 
 export const lookupBooking = async (code, contact) => {
-  const normalizedCode = code.trim().toUpperCase();
-  const normalizedContact = contact.trim().toLowerCase();
+  const normalizedCode = String(code || "").trim().toUpperCase().replace(/^#/, "");
+  const normalizedContact = String(contact || "").trim();
 
-  const booking = await Booking.findOne({
-    bookingCode: normalizedCode,
-    $or: [
-      { customerEmail: { $regex: new RegExp(`^${normalizedContact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, "i") } },
-      { customerPhone: contact.trim() },
-    ],
-  });
+  if (!normalizedCode || !normalizedContact) {
+    const error = new Error("Vui lòng nhập đầy đủ Mã vé và Email hoặc Số điện thoại");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const booking = await bookingRepo.findExactBookingByCodeAndContact(
+    normalizedCode,
+    normalizedContact,
+  );
 
   if (!booking) {
     const error = new Error("Không tìm thấy vé phù hợp với mã và thông tin liên hệ đã cung cấp");

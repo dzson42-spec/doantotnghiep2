@@ -1,55 +1,52 @@
 import {
   getStoredMovies,
-  saveStoredMovies,
   getStoredShowtimes,
-  saveStoredShowtimes,
-  getStoredBookings,
-  saveStoredBookings,
   addStoredBooking,
   getStoredTheaters,
-  defaultUsers,
 } from "../data/mockData.js";
 
 const API_URL = (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) || "/api";
 
+const STRICT_BACKEND_PREFIXES = ["/auth/", "/admin/", "/bookings/lookup", "/bookings/admin"];
+
+const isStrictBackendPath = (path) =>
+  STRICT_BACKEND_PREFIXES.some((prefix) => path.startsWith(prefix));
+
 export const apiRequest = async (path, options = {}) => {
-  const token = localStorage.getItem("cinevite_access_token") || localStorage.getItem("cinevite_admin_access_token");
+  let response;
   try {
-    const response = await fetch(`${API_URL}${path}`, {
+    response = await fetch(`${API_URL}${path}`, {
       ...options,
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(options.headers || {}),
       },
       credentials: "include",
     });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const errorMsg =
-        payload.details && payload.details.length
-          ? payload.details.join(", ")
-          : payload.message || "Yêu cầu thất bại";
-      throw new Error(errorMsg);
+  } catch {
+    if (isStrictBackendPath(path)) {
+      throw new Error("Không thể kết nối tới máy chủ. Vui lòng thử lại sau.");
     }
-    return payload.data;
-  } catch (err) {
-    // Graceful offline / mock fallback
     return handleMockApi(path, options);
   }
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const errorMsg =
+      payload.details && payload.details.length
+        ? payload.details.join(", ")
+        : payload.message || "Yêu cầu thất bại";
+    const err = new Error(errorMsg);
+    err.status = response.status;
+    throw err;
+  }
+
+  return payload.data;
 };
 
 const handleMockApi = (path, options = {}) => {
   const method = (options.method || "GET").toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
-
-  if (path === "/auth/me") {
-    try {
-      const u = JSON.parse(localStorage.getItem("currentUser"));
-      if (u) return { user: u };
-    } catch {}
-    return { user: defaultUsers[1] }; // Default admin for seamless testing
-  }
 
   if (path === "/movies" || path.startsWith("/movies?")) {
     return { items: getStoredMovies() };
@@ -87,124 +84,50 @@ const handleMockApi = (path, options = {}) => {
     return newBooking;
   }
 
-  if (path.startsWith("/bookings/admin")) {
-    return { items: getStoredBookings() };
-  }
-
-  if (path === "/admin/dashboard/summary") {
-    const bookings = getStoredBookings();
-    const paid = bookings.filter(b => b.status === "paid" || b.status === "USED");
-    const totalRev = paid.reduce((sum, b) => sum + (Number(b.finalAmount) || 0), 0);
-    const movies = getStoredMovies();
-    return {
-      revenue: totalRev,
-      ticketsSold: paid.reduce((sum, b) => sum + (b.seats?.length || 1), 0),
-      totalMovies: movies.length,
-      totalUsers: 142,
-    };
-  }
-
-  if (path === "/admin/theaters") {
-    return getStoredTheaters();
-  }
-
-  if (path === "/admin/auditoriums") {
-    return [
-      { _id: "A1", name: "Phòng Chiếu 01 (IMAX)", type: "imax" },
-      { _id: "A2", name: "Phòng Chiếu 02 (Standard)", type: "standard" },
-    ];
-  }
-
-  if (path === "/admin/combos") {
-    return [
-      { _id: "cb1", name: "Combo Bắp Rang & Nước Ngọt", price: 65000, description: "1 Bắp ngọt lớn + 1 Coca 32oz" },
-      { _id: "cb2", name: "Couple Combo Siêu Tiết Kiệm", price: 99000, description: "1 Bắp phô mai lớn + 2 Coca 32oz" }
-    ];
-  }
-
-  if (path === "/admin/promotions") {
-    return [
-      { _id: "pm1", code: "CINEVITE10", name: "Giảm 10% tổng đơn", discount: "10%" },
-      { _id: "pm2", code: "VIP20K", name: "Giảm 20.000đ", discount: "20.000đ" },
-      { _id: "pm3", code: "CHAOBANMOI", name: "Ưu đãi bạn mới 30k", discount: "30.000đ" }
-    ];
-  }
-
   return { items: [] };
 };
 
 export const login = async (identifier, password) => {
-  try {
-    const data = await apiRequest("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ identifier, password }),
-    });
-    if (data?.accessToken) {
-      localStorage.setItem("cinevite_access_token", data.accessToken);
-      return data.user;
-    }
-  } catch {}
-
-  // Fallback: Tìm hoặc tạo tài khoản mock theo đúng báo cáo
-  let user = null;
-  const lower = (identifier || "").toLowerCase().trim();
-  if (lower === "khachhang@cinevite.demo") {
-    user = defaultUsers[0];
-  } else if (lower === "admin@cinevite.demo" || lower === "admin@cinevite.local") {
-    user = defaultUsers[1];
-  } else {
-    user = {
-      id: "u_" + Date.now(),
-      name: identifier.split("@")[0] || "Người dùng",
-      email: identifier,
-      phone: "0900000000",
-      role: "customer",
-    };
-  }
-
-  localStorage.setItem("cinevite_access_token", "mock_token_" + Date.now());
-  localStorage.setItem("currentUser", JSON.stringify(user));
+  const data = await apiRequest("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ identifier, password }),
+  });
+  localStorage.setItem("currentUser", JSON.stringify(data.user));
   window.dispatchEvent(new Event("authChange"));
-  return user;
+  return data.user;
 };
 
 export const register = async (name, email, password, phone) => {
-  try {
-    const data = await apiRequest("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ name, email, password, phone }),
-    });
-    if (data?.accessToken) {
-      localStorage.setItem("cinevite_access_token", data.accessToken);
-      return data.user;
-    }
-  } catch {}
-
-  const newUser = {
-    id: "u_" + Date.now(),
-    name: name || "Khách hàng",
-    email,
-    phone: phone || "0900000000",
-    role: "customer",
-  };
-  localStorage.setItem("cinevite_access_token", "mock_token_" + Date.now());
-  localStorage.setItem("currentUser", JSON.stringify(newUser));
+  const data = await apiRequest("/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password, phone }),
+  });
+  localStorage.setItem("currentUser", JSON.stringify(data.user));
   window.dispatchEvent(new Event("authChange"));
-  return newUser;
+  return data.user;
 };
 
 export const forgotPassword = async (email) => {
-  return "reset_token_mock_123456";
+  const data = await apiRequest("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+  return data?.message || "Nếu email tồn tại trong hệ thống, hướng dẫn đặt lại mật khẩu đã được gửi.";
 };
 
 export const resetPassword = async (token, password) => {
-  return { success: true };
+  return apiRequest("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, password }),
+  });
 };
 
 export const logout = async () => {
   try {
     await apiRequest("/auth/logout", { method: "POST" });
-  } catch {}
+  } catch {
+    // ignore network error on logout
+  }
   localStorage.removeItem("cinevite_access_token");
   localStorage.removeItem("cinevite_admin_access_token");
   localStorage.removeItem("currentUser");
@@ -238,55 +161,42 @@ export const validatePromotion = async (code, orderAmount) => {
 };
 
 export const lookupGuestBooking = async (code, contact) => {
-  const all = getStoredBookings();
   const cleanCode = (code || "").trim().toUpperCase().replace(/^#/, "");
-  const cleanContact = (contact || "").trim().toLowerCase();
+  const cleanContact = (contact || "").trim();
 
-  const found = all.find(b => {
-    const bCode = (b.bookingCode || "").toUpperCase().replace(/^#/, "");
-    const matchCode = cleanCode && bCode === cleanCode;
-    const matchEmail = cleanContact && (b.customerEmail || "").toLowerCase() === cleanContact;
-    const matchPhone = cleanContact && (b.customerPhone || "").includes(cleanContact);
-    return matchCode || matchEmail || matchPhone;
-  });
-
-  if (!found) {
-    throw new Error("Không tìm thấy thông tin đơn đặt vé phù hợp.");
+  if (!cleanCode || !cleanContact) {
+    throw new Error("Vui lòng nhập đầy đủ Mã vé và Email hoặc Số điện thoại.");
   }
-  return found;
+
+  const params = new URLSearchParams({ code: cleanCode, contact: cleanContact });
+  return apiRequest(`/bookings/lookup?${params.toString()}`);
 };
 
 export const claimGuestBooking = async (code) => {
-  return { success: true };
+  return apiRequest("/bookings/claim", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
 };
 
 export const adminApiRequest = async (path, options = {}) => {
-  return apiRequest(path, options);
+  const normalizedPath = path.startsWith("/admin") || path.startsWith("/auth") || path.startsWith("/bookings")
+    ? path
+    : `/admin${path}`;
+  return apiRequest(normalizedPath, options);
 };
 
 export const adminLogin = async (identifier, password) => {
-  const lower = (identifier || "").toLowerCase().trim();
-  let adminUser = defaultUsers[1];
-  if (lower === "admin@cinevite.local") {
-    adminUser = defaultUsers[2];
-  } else if (lower.includes("admin")) {
-    adminUser = {
-      id: "u_admin_" + Date.now(),
-      name: identifier.split("@")[0] || "Quản trị viên",
-      email: identifier,
-      phone: "0900000000",
-      role: "superadmin",
-    };
+  const user = await login(identifier, password);
+  if (!["admin", "superadmin"].includes(user?.role)) {
+    await logout();
+    const err = new Error("Tài khoản không có quyền quản trị");
+    err.status = 403;
+    throw err;
   }
-
-  const token = "mock_admin_token_" + Date.now();
-  localStorage.setItem("cinevite_admin_access_token", token);
-  localStorage.setItem("cinevite_access_token", token);
-  localStorage.setItem("currentUser", JSON.stringify(adminUser));
-  window.dispatchEvent(new Event("authChange"));
-  return adminUser;
+  return user;
 };
 
 export const adminLogout = async () => {
-  logout();
+  await logout();
 };

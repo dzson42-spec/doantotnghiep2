@@ -1,6 +1,8 @@
 import { Router } from "express";
 import crypto from "crypto";
 import { requireAuth, requireRoles } from "../middleware/auth.middleware.js";
+import * as userRepo from "../repositories/user.repository.js";
+import * as bookingRepo from "../repositories/booking.repository.js";
 import {
   AuditLog,
   Booking,
@@ -21,38 +23,25 @@ router.use(requireAuth, requireRoles("admin", "superadmin"));
 // ==========================================
 // 1. DASHBOARD & ANALYTICS
 // ==========================================
-router.get("/dashboard/summary", async (req, res) => {
-  const [movies, theaters, showtimes, bookings, users, newUsers, revenue] =
-    await Promise.all([
-      Movie.countDocuments({ isActive: true }),
-      Theater.countDocuments({ isActive: true }),
-      Showtime.countDocuments({
-        isActive: true,
-        startTime: { $gte: new Date() },
-      }),
-      Booking.countDocuments(),
-      User.countDocuments({ isActive: true }),
-      User.countDocuments({
-        createdAt: { $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-      }),
-      Booking.aggregate([
-        { $match: { status: { $in: ["paid", "confirmed", "used"] } } },
-        { $group: { _id: null, total: { $sum: "$finalAmount" } } },
-      ]),
-    ]);
-  res.json({
-    success: true,
-    data: {
-      role: req.user.role,
-      movies,
-      theaters,
-      showtimes,
-      bookings,
-      users,
-      newUsers,
-      revenue: revenue[0]?.total || 0,
-    },
-  });
+router.get("/dashboard/summary", async (req, res, next) => {
+  try {
+    const bookings = await bookingRepo.listAllBookings();
+    const usersData = await userRepo.listUsers({ page: 1, limit: 1 });
+    const paid = bookings.filter((b) => ["paid", "confirmed", "used"].includes(b.status));
+    const revenue = paid.reduce((sum, b) => sum + Number(b.finalAmount || b.final_amount || 0), 0);
+
+    return res.json({
+      success: true,
+      data: {
+        role: req.user.role,
+        bookings: bookings.length,
+        users: usersData.pagination.total,
+        revenue,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 router.get("/reports/revenue", async (req, res, next) => {
@@ -419,27 +408,15 @@ router.get("/users", async (req, res, next) => {
       Math.max(Number.parseInt(req.query.limit, 10) || 50, 1),
       100,
     );
-    const filter = {};
-    if (req.query.search)
-      filter.$or = [
-        { name: { $regex: req.query.search.trim(), $options: "i" } },
-        { email: { $regex: req.query.search.trim(), $options: "i" } },
-      ];
-    if (req.query.role) filter.role = req.query.role;
-    const [items, total] = await Promise.all([
-      User.find(filter)
-        .select("-passwordHash -refreshTokens")
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit),
-      User.countDocuments(filter),
-    ]);
+    const data = await userRepo.listUsers({
+      page,
+      limit,
+      search: req.query.search || "",
+      role: req.query.role || "",
+    });
     return res.json({
       success: true,
-      data: {
-        items,
-        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-      },
+      data,
     });
   } catch (error) {
     return next(error);

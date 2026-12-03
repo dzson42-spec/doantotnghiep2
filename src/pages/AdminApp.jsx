@@ -153,26 +153,6 @@ const AdminLogin = ({ onLogin }) => {
         <button className="btn btn-primary" type="submit">
           Đăng nhập
         </button>
-
-        <div style={{ marginTop: "1.2rem", paddingTop: "1rem", borderTop: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "8px" }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: "0.85rem", width: "100%" }}
-            onClick={async () => {
-              setEmail("admin@cinevite.demo");
-              setPassword("admin123");
-              try {
-                const u = await login("admin@cinevite.demo", "admin123");
-                onLogin(u);
-              } catch (err) {
-                setError(err.message);
-              }
-            }}
-          >
-            ⚡ Đăng nhập nhanh Admin (admin@cinevite.demo)
-          </button>
-        </div>
       </form>
     </div>
   );
@@ -318,20 +298,15 @@ const AdminApp = () => {
   };
 
   useEffect(() => {
-    let token = localStorage.getItem("cinevite_admin_access_token");
-    if (!token) {
-      token = localStorage.getItem("cinevite_access_token");
-      if (token) {
-        localStorage.setItem("cinevite_admin_access_token", token);
-      }
-    }
-    if (!token) return;
     apiRequest("/auth/me")
       .then(({ user: currentUser }) => {
-        if (["admin", "superadmin"].includes(currentUser.role))
+        if (["admin", "superadmin"].includes(currentUser?.role)) {
           setUser(currentUser);
+        }
       })
-      .catch(() => localStorage.removeItem("cinevite_admin_access_token"));
+      .catch(() => {
+        setUser(null);
+      });
   }, []);
 
   // Real-time synchronization for orders, bookings and revenue
