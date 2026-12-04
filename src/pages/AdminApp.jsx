@@ -275,20 +275,23 @@ const AdminApp = () => {
       const calcRevenue = paidList.reduce((sum, b) => sum + (Number(b.finalAmount) || 0), 0);
       const calcTickets = paidList.reduce((sum, b) => sum + (b.seats?.length || 1), 0);
 
+      const unwrapList = (val) => (Array.isArray(val) ? val : Array.isArray(val?.items) ? val.items : []);
+      const loadedUsers = unwrapList(userData);
+
       setSummary(dashboard || {
         revenue: calcRevenue,
         ticketsSold: calcTickets,
         totalMovies: loadedMovies.length,
-        totalUsers: 142,
+        totalUsers: loadedUsers.length,
       });
-      setUsers(userData?.items || []);
-      setCombos(comboData || []);
-      setPromotions(promoData || []);
-      setReviews(reviewData || []);
-      setBanners(bannerData || []);
-      setSettings(settingData || []);
-      setAuditLogs(auditData || []);
-      setTopMovies(topMoviesData || []);
+      setUsers(loadedUsers);
+      setCombos(unwrapList(comboData));
+      setPromotions(unwrapList(promoData));
+      setReviews(unwrapList(reviewData));
+      setBanners(unwrapList(bannerData));
+      setSettings(unwrapList(settingData));
+      setAuditLogs(unwrapList(auditData));
+      setTopMovies(unwrapList(topMoviesData));
       setRevenueReport(revenueReportData);
     } catch (err) {
       setMessage(err.message);

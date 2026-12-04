@@ -76,7 +76,6 @@
 }
 
 .form-group input:focus {
-  outline: none;
   border-color: hsl(var(--color-accent));
 }
 
@@ -259,7 +258,6 @@
 }
 
 .coupon-input:focus {
-  outline: none;
   border-color: hsl(var(--color-accent));
 }
 
@@ -371,7 +369,6 @@
 }
 
 .one-click-input:focus {
-  outline: none;
   border-color: hsl(var(--color-accent));
 }
 

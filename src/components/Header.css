@@ -116,7 +116,6 @@
   border: none;
   color: hsl(var(--color-text-primary));
   width: 150px;
-  outline: none;
 }
 
 @media (max-width: 480px) {

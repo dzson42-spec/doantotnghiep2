@@ -108,7 +108,6 @@
 }
 
 .auth-form input:focus {
-  outline: none;
   border-color: hsl(var(--color-accent));
 }
 

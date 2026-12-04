@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import './Footer.css';
 
 const Footer = () => {
@@ -12,16 +13,16 @@ const Footer = () => {
         <div className="footer-section">
           <h4 className="footer-subtitle">Liên kết</h4>
           <ul className="footer-links">
-            <li><a href="#!" onClick={(e) => { e.preventDefault(); alert('Trang Về chúng tôi đang phát triển'); }}>Về chúng tôi</a></li>
-            <li><a href="#!" onClick={(e) => e.preventDefault()}>Điều khoản sử dụng</a></li>
-            <li><a href="#!" onClick={(e) => e.preventDefault()}>Chính sách bảo mật</a></li>
+            <li><Link to="/theaters">Hệ thống rạp</Link></li>
+            <li><Link to="/movies">Phim đang chiếu</Link></li>
+            <li><Link to="/lookup">Tra cứu vé điện tử</Link></li>
           </ul>
         </div>
         <div className="footer-section">
           <h4 className="footer-subtitle">Hỗ trợ</h4>
           <ul className="footer-links">
-            <li><a href="#!" onClick={(e) => e.preventDefault()}>FAQ</a></li>
-            <li><a href="#!" onClick={(e) => e.preventDefault()}>Liên hệ</a></li>
+            <li><Link to="/lookup">Hướng dẫn nhận vé QR</Link></li>
+            <li><Link to="/auth">Tài khoản thành viên</Link></li>
           </ul>
         </div>
       </div>

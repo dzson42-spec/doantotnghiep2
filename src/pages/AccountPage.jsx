@@ -118,8 +118,12 @@ const AccountPage = () => {
         method: "PATCH",
         body: JSON.stringify(profile),
       });
+      if (!data?.user) {
+        throw new Error("Không nhận được dữ liệu hồ sơ từ máy chủ");
+      }
       setUser(data.user);
       localStorage.setItem("currentUser", JSON.stringify(data.user));
+      window.dispatchEvent(new Event("authChange"));
       setMessage("Đã cập nhật hồ sơ");
     } catch (err) {
       setError(err.message);

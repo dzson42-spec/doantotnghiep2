@@ -91,7 +91,6 @@
 }
 
 .input-with-icon input:focus {
-  outline: none;
   border-color: hsl(var(--color-accent));
 }
 

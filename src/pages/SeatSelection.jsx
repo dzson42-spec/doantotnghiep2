@@ -44,9 +44,9 @@ const SeatSelection = () => {
 
   useEffect(() => {
     if (timeLeft <= 0) {
-      alert('Hết thời gian giữ ghế. Vui lòng chọn lại.');
-      navigate(`/movie/${id}`);
-      return;
+      setHoldError('Hết thời gian giữ ghế. Đang quay lại trang chọn suất...');
+      const timeout = setTimeout(() => navigate(`/movie/${id}`), 1500);
+      return () => clearTimeout(timeout);
     }
     const timer = setInterval(() => {
       setTimeLeft(prev => prev - 1);
@@ -74,7 +74,7 @@ const SeatSelection = () => {
       setSelectedSeats(selectedSeats.filter(s => s.id !== seat.id));
     } else {
       if (selectedSeats.length >= 8) {
-        alert('Bạn chỉ có thể chọn tối đa 8 ghế.');
+        setHoldError('Bạn chỉ có thể chọn tối đa 8 ghế.');
         return;
       }
       setSelectedSeats([...selectedSeats, seat]);

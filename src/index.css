@@ -5,7 +5,10 @@
   --color-text-primary: 222 47% 11%; /* #0f172a */
   --color-text-secondary: 215 16% 47%; /* #64748b */
   --color-accent: 340 82% 52%; /* Pinkish-Red #e11d48 */
+  --color-primary: var(--color-accent);
   --color-accent-hover: 340 82% 45%;
+  --color-scrollbar-track: 210 40% 96%;
+  --color-scrollbar-thumb: 213 27% 84%;
   
   --color-success: 142 71% 38%;
   --color-warning: 38 92% 45%;
@@ -56,11 +59,11 @@ html {
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: hsl(var(--color-scrollbar-track));
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: hsl(var(--color-scrollbar-thumb));
   border-radius: var(--radius-sm);
 }
 
@@ -71,7 +74,32 @@ html {
 body {
   background-color: hsl(var(--color-bg-primary));
   color: hsl(var(--color-text-primary));
+  font-size: 16px;
   min-height: 100vh;
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid hsl(var(--color-accent));
+  outline-offset: 2px;
+}
+
+.btn,
+button,
+input,
+select {
+  min-height: 44px;
+}
+
+.reveal-on-scroll {
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.reveal-on-scroll.is-visible {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 a {

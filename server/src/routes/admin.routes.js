@@ -1,5 +1,4 @@
 import { Router } from "express";
-import crypto from "crypto";
 import { requireAuth, requireRoles } from "../middleware/auth.middleware.js";
 import * as userRepo from "../repositories/user.repository.js";
 import * as bookingRepo from "../repositories/booking.repository.js";
@@ -23,19 +22,74 @@ router.get("/dashboard/summary", async (req, res, next) => {
     ]);
     const paid = bookings.filter((b) => ["paid", "confirmed", "used"].includes(b.status));
     const revenue = paid.reduce((sum, b) => sum + Number(b.finalAmount || b.final_amount || 0), 0);
+    const ticketsSold = paid.reduce((sum, b) => sum + (b.clientSeatLabels?.length || b.seats?.length || 1), 0);
 
     return res.json({
       success: true,
       data: {
         role: req.user.role,
+        totalMovies: movies.length,
         movies: movies.length,
         theaters: theaters.length,
         showtimes: showtimes.length,
         bookings: bookings.length,
+        ticketsSold,
+        totalUsers: usersData.pagination.total,
         users: usersData.pagination.total,
         revenue,
       },
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/reports/revenue", async (req, res, next) => {
+  try {
+    const bookings = await bookingRepo.listAllBookings();
+    const expectedList = bookings.filter((b) => ["pending", "held", "paid", "confirmed", "used"].includes(b.status));
+    const actualList = bookings.filter((b) => ["paid", "confirmed", "used"].includes(b.status));
+    return res.json({
+      success: true,
+      data: {
+        expected: {
+          total: expectedList.reduce((s, b) => s + Number(b.finalAmount || 0), 0),
+          orders: expectedList.length,
+        },
+        actual: {
+          total: actualList.reduce((s, b) => s + Number(b.finalAmount || 0), 0),
+          orders: actualList.length,
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/reports/top-movies", async (req, res, next) => {
+  try {
+    const bookings = await bookingRepo.listAllBookings();
+    const map = new Map();
+    for (const b of bookings) {
+      if (!["paid", "confirmed", "used"].includes(b.status)) continue;
+      const title = b.movieTitle || b.movie?.title || "Khác";
+      const cur = map.get(title) || { _id: title, totalRevenue: 0, ticketCount: 0, orderCount: 0 };
+      cur.totalRevenue += Number(b.finalAmount || 0);
+      cur.ticketCount += b.clientSeatLabels?.length || b.seats?.length || 1;
+      cur.orderCount += 1;
+      map.set(title, cur);
+    }
+    const sorted = Array.from(map.values()).sort((a, b) => b.totalRevenue - a.totalRevenue).slice(0, 10);
+    return res.json({ success: true, data: sorted });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/reviews", async (req, res, next) => {
+  try {
+    return res.json({ success: true, data: [] });
   } catch (error) {
     return next(error);
   }

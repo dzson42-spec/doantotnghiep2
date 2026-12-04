@@ -5,49 +5,59 @@
 
 ---
 
-## 🚀 Hướng Dẫn Khởi Động Nhanh (1 Click)
+## 🛠️ Kiến Trúc & Công Nghệ
+- **Frontend:** React 19, Vite 8, React Router v7, JSX, CSS Variables (`src/index.css`)
+- **Backend:** Node.js, Express, `bcryptjs`, `jsonwebtoken` (`httpOnly` cookie), `helmet`, `express-rate-limit`, `joi`, `nodemailer`
+- **Cơ sở dữ liệu:** MySQL 8.0 (`server/src/db/schema.sql`, hỗ trợ `DB_DRIVER=memory` khi chạy kiểm thử nhanh không cần daemon MySQL)
+- **Bảo mật & Nghiệp vụ:**
+  - Xác thực `bcrypt` + JWT trong cookie `httpOnly`, phân quyền RBAC ở middleware server.
+  - Khóa ghế tạm thời TTL 5 phút ở server (`POST /api/bookings/hold-seats`), chống trùng ghế.
+  - Tính giá vé + combo + khuyến mãi hoàn toàn ở server; kiểm tra hạn, `usageLimit` và `perUserLimit`.
+  - Cổng thanh toán sandbox có chữ ký IPN (`pending` → `paid`).
+  - Vé QR mang token ký HMAC-SHA256 (`CV1.<payload>.<sig>`), endpoint check-in chống quét lại.
 
-### Cách 1: Chạy file `start.bat` (Khuyên dùng trên Windows)
-- Nhấp đúp chuột vào file **`start.bat`** tại thư mục gốc dự án.
-- File sẽ tự động dọn dẹp tiến trình cũ, khởi động máy chủ tại cổng cố định `http://localhost:5173` và tự động mở Google Chrome.
+---
 
-### Cách 2: Chạy bằng dòng lệnh Terminal
+## 🚀 Hướng Dẫn Cài Đặt & Khởi Chạy
+
+### 1. Cấu hình biến môi trường
 ```bash
-# Cài đặt thư viện nếu chưa cài
-npm install
+cp server/.env.example server/.env
+```
+Cập nhật thông tin kết nối MySQL 8.0 (hoặc đặt `DB_DRIVER=memory` để chạy chế độ in-memory trong môi trường dev/test) và các khóa bí mật `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `QR_HMAC_SECRET`, `PAYMENT_IPN_SECRET`.
 
-# Khởi động ứng dụng (tự động dọn cổng 5173 và mở trình duyệt)
+### 2. Khởi tạo CSDL MySQL 8.0 (khi dùng `DB_DRIVER=mysql`)
+```bash
+mysql -u root -p < server/src/db/schema.sql
+```
+
+### 3. Khởi động Backend & Frontend
+```bash
+# Terminal 1 - Backend (port 5000)
+cd server
+npm install
+npm run dev
+
+# Terminal 2 - Frontend (port 5173, proxy /api -> localhost:5000)
+npm install
 npm run dev
 ```
 
 ---
 
-## 🔑 Tài Khoản Thử Nghiệm
+## 🧪 Kiểm Thử Tự Động
+```bash
+# Chạy unit & integration test backend (Phase 1, 2, 3)
+cd server
+npm test
 
-| Vai trò | Email đăng nhập | Mật khẩu | Chức năng chính |
-| :--- | :--- | :--- | :--- |
-| **Khách hàng** | `khachhang@cinevite.demo` | `123456` | Xem phim, chọn ghế xem phim, nhận mã QR vé, xem lịch sử đặt vé |
-| **Quản trị viên** | `admin@cinevite.demo` | `123456` | Quản lý phim, suất chiếu, phòng rạp, thống kê doanh thu, duyệt vé |
-| **Quản trị cấp cao** | `admin@cinevite.local` | `admin123` | Toàn quyền cấu hình hệ thống CineVite |
-
-*(Trên các trang Đăng nhập và Đăng nhập Quản trị đều có nút bấm đăng nhập nhanh 1 chạm để thuận tiện chấm thi và bảo vệ đồ án).*
-
----
-
-## 🎟️ Mã Khuyến Mãi Demo (Tại màn hình thanh toán)
-- `CINEVITE10`: Giảm 10% tổng đơn hàng
-- `VIP20K`: Giảm trực tiếp 20.000 VNĐ
-- `CHAOBANMOI`: Giảm 15% cho thành viên mới
-
-## 🔍 Tra Cứu Đơn Hàng Mẫu (Tại trang Tra Cứu Vé)
-- Mã vé mẫu: `CVCDFC0704`
-- Email tra cứu: `khachhang@cinevite.demo`
-- SĐT tra cứu: `0900000000`
+# Kiểm tra lint & build frontend
+npm run lint
+npm run build
+```
 
 ---
 
-## 🛠️ Công Nghệ Sử Dụng
-- **Giao diện:** React 19, Vite 8, React Router v7
-- **Bộ icon & Hiệu ứng:** Lucide React, Google Fonts (Space Grotesk & Inter)
-- **Tạo mã QR:** QRCode.react (hiển thị mã QR vé điện tử thời gian thực)
-- **Cơ chế lưu trữ:** LocalStorage API & Custom Events (đồng bộ dữ liệu thời gian thực giữa giao diện khách và trang quản trị mà không cần phụ thuộc máy chủ bên ngoài).
+## 🔑 Tạo Tài Khoản Thử Nghiệm
+- Khách hàng có thể tự đăng ký qua `/auth?mode=register` (mật khẩu tối thiểu 8 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt).
+- Trong môi trường phát triển (`DB_DRIVER=memory`), hệ thống khởi tạo tài khoản mẫu qua cấu hình seed nội bộ; không lưu mật khẩu quản trị thật trong mã nguồn công khai.

@@ -28,11 +28,11 @@ export const ensureCatalogSeeded = () => {
       _id: "1",
       title: "Mai",
       duration: 131,
+      releaseDate: "2026-11-20",
       genre: "Tâm lý, Tình cảm",
       synopsis: "Bộ phim xoay quanh cuộc đời của Mai, một người phụ nữ mang nhiều tổn thương quá khứ tìm lại hạnh phúc.",
       ageRating: "T18",
       language: "Tiếng Việt",
-      status: "showing",
       poster: "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=500&q=80",
       backdrop: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1200&q=80",
       trailerUrl: "https://www.youtube.com/watch?v=EX6clvId19s",
@@ -44,11 +44,11 @@ export const ensureCatalogSeeded = () => {
       _id: "2",
       title: "Dune: Hành Tinh Cát - Phần 2",
       duration: 166,
+      releaseDate: "2026-12-01",
       genre: "Hành động, Khoa học viễn tưởng",
       synopsis: "Paul Atreides hợp nhất cùng Chani và người Fremen trong cuộc chiến báo thù những kẻ hủy diệt gia tộc.",
       ageRating: "T13",
       language: "Phụ đề Tiếng Việt",
-      status: "showing",
       poster: "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=500&q=80",
       backdrop: "https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=1200&q=80",
       trailerUrl: "https://www.youtube.com/watch?v=Way9Dexny3w",
@@ -60,11 +60,11 @@ export const ensureCatalogSeeded = () => {
       _id: "3",
       title: "Godzilla x Kong: Đế Chế Mới",
       duration: 115,
+      releaseDate: "2026-12-02",
       genre: "Hành động, Phiêu lưu",
       synopsis: "Hai titan huyền thoại hợp sức đối đầu với mối đe dọa ẩn sâu trong lòng Trái Đất.",
       ageRating: "T13",
       language: "Phụ đề Tiếng Việt",
-      status: "showing",
       poster: "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=500&q=80",
       backdrop: "https://images.unsplash.com/photo-1478720568477-152d9b164e26?w=1200&q=80",
       trailerUrl: "https://www.youtube.com/watch?v=lV1OOlGwExM",
@@ -244,11 +244,29 @@ const enrichShowtime = (st) => {
   };
 };
 
+export const computeMovieStatus = (movie, futureShowtimes = []) => {
+  const hasFutureShowtime = futureShowtimes.some((st) => String(st.movieId) === String(movie.id));
+  if (hasFutureShowtime) return "showing";
+  if (movie.releaseDate) {
+    const releaseMs = new Date(movie.releaseDate).getTime();
+    if (!Number.isNaN(releaseMs) && releaseMs > Date.now()) {
+      return "upcoming";
+    }
+  }
+  return movie.status || "ended";
+};
+
 // MOVIES
 export const listMovies = async () => {
   if (getDbDriver() === "memory") {
     ensureCatalogSeeded();
-    return Array.from(memoryMovies.values()).filter((m) => m.isActive);
+    const now = Date.now();
+    const futureSt = Array.from(memoryShowtimes.values()).filter(
+      (st) => st.isActive && new Date(st.startTime).getTime() > now,
+    );
+    return Array.from(memoryMovies.values())
+      .filter((m) => m.isActive)
+      .map((m) => ({ ...m, status: computeMovieStatus(m, futureSt) }));
   }
   const [rows] = await getPool().query("SELECT * FROM movies WHERE is_active = 1 ORDER BY created_at DESC");
   return rows;
@@ -257,7 +275,13 @@ export const listMovies = async () => {
 export const getMovieById = async (id) => {
   if (getDbDriver() === "memory") {
     ensureCatalogSeeded();
-    return memoryMovies.get(String(id)) || null;
+    const m = memoryMovies.get(String(id));
+    if (!m) return null;
+    const now = Date.now();
+    const futureSt = Array.from(memoryShowtimes.values()).filter(
+      (st) => st.isActive && new Date(st.startTime).getTime() > now,
+    );
+    return { ...m, status: computeMovieStatus(m, futureSt) };
   }
   const [rows] = await getPool().query("SELECT * FROM movies WHERE id = ? LIMIT 1", [id]);
   return rows[0] || null;
