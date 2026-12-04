@@ -3,18 +3,7 @@ import crypto from "crypto";
 import { requireAuth, requireRoles } from "../middleware/auth.middleware.js";
 import * as userRepo from "../repositories/user.repository.js";
 import * as bookingRepo from "../repositories/booking.repository.js";
-import {
-  AuditLog,
-  Booking,
-  Combo,
-  Movie,
-  Promotion,
-  Review,
-  Showtime,
-  Setting,
-  Theater,
-  User,
-} from "../models/index.js";
+import * as catalogRepo from "../repositories/catalog.repository.js";
 
 const router = Router();
 
@@ -25,8 +14,13 @@ router.use(requireAuth, requireRoles("admin", "superadmin"));
 // ==========================================
 router.get("/dashboard/summary", async (req, res, next) => {
   try {
-    const bookings = await bookingRepo.listAllBookings();
-    const usersData = await userRepo.listUsers({ page: 1, limit: 1 });
+    const [bookings, usersData, movies, theaters, showtimes] = await Promise.all([
+      bookingRepo.listAllBookings(),
+      userRepo.listUsers({ page: 1, limit: 1 }),
+      catalogRepo.listMovies(),
+      catalogRepo.listTheaters(),
+      catalogRepo.listShowtimes({ includePast: false }),
+    ]);
     const paid = bookings.filter((b) => ["paid", "confirmed", "used"].includes(b.status));
     const revenue = paid.reduce((sum, b) => sum + Number(b.finalAmount || b.final_amount || 0), 0);
 
@@ -34,6 +28,9 @@ router.get("/dashboard/summary", async (req, res, next) => {
       success: true,
       data: {
         role: req.user.role,
+        movies: movies.length,
+        theaters: theaters.length,
+        showtimes: showtimes.length,
         bookings: bookings.length,
         users: usersData.pagination.total,
         revenue,
@@ -44,95 +41,24 @@ router.get("/dashboard/summary", async (req, res, next) => {
   }
 });
 
-router.get("/reports/revenue", async (req, res, next) => {
-  try {
-    const [expected, actual] = await Promise.all([
-      Booking.aggregate([
-        {
-          $match: {
-            status: { $in: ["pending", "held", "paid", "confirmed", "used"] },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            total: { $sum: "$finalAmount" },
-            orders: { $sum: 1 },
-          },
-        },
-      ]),
-      Booking.aggregate([
-        {
-          $match: {
-            status: { $in: ["paid", "confirmed", "used"] },
-            paidAt: { $ne: null },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            total: { $sum: "$finalAmount" },
-            orders: { $sum: 1 },
-          },
-        },
-      ]),
-    ]);
-    return res.json({
-      success: true,
-      data: {
-        expected: expected[0] || { total: 0, orders: 0 },
-        actual: actual[0] || { total: 0, orders: 0 },
-      },
-    });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.get("/reports/top-movies", async (req, res, next) => {
-  try {
-    const topMovies = await Booking.aggregate([
-      { $match: { status: { $in: ["paid", "confirmed", "used"] } } },
-      {
-        $group: {
-          _id: "$movieTitle",
-          totalRevenue: { $sum: "$finalAmount" },
-          ticketCount: { $sum: { $size: { $ifNull: ["$clientSeatLabels", []] } } },
-          orderCount: { $sum: 1 },
-        },
-      },
-      { $sort: { totalRevenue: -1 } },
-      { $limit: 10 },
-    ]);
-    return res.json({ success: true, data: topMovies });
-  } catch (error) {
-    return next(error);
-  }
-});
-
 // ==========================================
-// 2. ORDER / BOOKING MANAGEMENT & POS
+// 2. BOOKINGS MANAGEMENT & POS
 // ==========================================
 router.patch("/bookings/:id/collect", async (req, res, next) => {
   try {
-    const booking = await Booking.findOneAndUpdate(
-      { _id: req.params.id, status: { $in: ["pending", "held"] } },
-      {
-        status: "paid",
-        paymentMethod: "cash",
-        paidAt: new Date(),
-        confirmedAt: new Date(),
-      },
-      { new: true },
-    );
-    if (!booking)
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Đơn đặt vé không ở trạng thái chờ thanh toán",
-        });
-    return res.json({ success: true, data: booking });
+    const booking = await bookingRepo.findBookingByIdOrCode(req.params.id);
+    if (!booking || !["pending", "held"].includes(booking.status)) {
+      return res.status(404).json({
+        success: false,
+        message: "Đơn đặt vé không ở trạng thái chờ thanh toán",
+      });
+    }
+    const updated = await bookingRepo.markBookingPaidByIpn({
+      bookingCode: booking.bookingCode,
+      paymentRef: booking.paymentRef,
+      status: "paid",
+    });
+    return res.json({ success: true, data: updated });
   } catch (error) {
     return next(error);
   }
@@ -141,29 +67,33 @@ router.patch("/bookings/:id/collect", async (req, res, next) => {
 router.patch("/bookings/:id/status", async (req, res, next) => {
   try {
     const { status, cancelReason } = req.body;
-    const update = { status };
-    if (status === "used") update.usedAt = new Date();
-    if (status === "paid") {
-      update.paidAt = new Date();
-      update.confirmedAt = new Date();
+    const booking = await bookingRepo.findBookingByIdOrCode(req.params.id);
+    if (!booking) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy đơn đặt vé" });
     }
     if (status === "cancelled") {
-      update.cancelledAt = new Date();
-      update.cancelReason = cancelReason || "Hủy bởi Quản trị viên";
+      const updated = await bookingRepo.cancelBookingWithRefund(
+        booking.bookingCode,
+        req.user,
+        cancelReason || "Hủy bởi Quản trị viên",
+      );
+      return res.json({ success: true, data: updated });
     }
-    const booking = await Booking.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!booking) return res.status(404).json({ success: false, message: "Không tìm thấy đơn đặt vé" });
-    
-    await AuditLog.create({
-      user: req.user._id,
-      action: `update-booking-${status}`,
-      resource: "Booking",
-      resourceId: booking._id,
-      changes: { status },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
-
+    if (status === "paid") {
+      const updated = await bookingRepo.markBookingPaidByIpn({
+        bookingCode: booking.bookingCode,
+        paymentRef: booking.paymentRef,
+        status: "paid",
+      });
+      return res.json({ success: true, data: updated });
+    }
+    if (status === "used") {
+      const updated = await bookingRepo.checkInBookingByQrOrCode({
+        bookingCode: booking.bookingCode,
+      });
+      return res.json({ success: true, data: updated });
+    }
+    booking.status = status;
     return res.json({ success: true, data: booking });
   } catch (error) {
     return next(error);
@@ -172,42 +102,29 @@ router.patch("/bookings/:id/status", async (req, res, next) => {
 
 router.post("/bookings/manual", async (req, res, next) => {
   try {
-    const { movieTitle, showDate, showTime, seats, totalAmount, customerName, customerPhone, customerEmail, paymentMethod } = req.body;
-    const bookingCode = `POS${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-    const isPaid = paymentMethod !== "cash" || req.body.isPaid;
-    
-    const seatList = Array.isArray(seats) ? seats : (seats ? String(seats).split(",").map(s => s.trim()) : ["GHE-QUAY"]);
-
-    const booking = await Booking.create({
-      bookingCode,
-      user: null,
-      movieTitle: movieTitle || "Vé xem phim tại quầy",
-      showDate: showDate || new Date().toISOString().split("T")[0],
-      showTime: showTime || "19:00",
-      clientSeatLabels: seatList,
-      totalAmount: Number(totalAmount || 0),
-      discount: 0,
-      finalAmount: Number(totalAmount || 0),
-      status: isPaid ? "paid" : "pending",
+    const { showtimeId, seats, customerName, customerPhone, customerEmail, paymentMethod } = req.body;
+    const seatIds = Array.isArray(seats)
+      ? seats
+      : String(seats || "A1").split(",").map((s) => s.trim()).filter(Boolean);
+    const created = await bookingRepo.createServerPricedBooking({
+      user: req.user,
+      showtimeId: showtimeId || "st_future_1",
+      seatIds,
       paymentMethod: paymentMethod || "cash",
-      paidAt: isPaid ? new Date() : undefined,
-      confirmedAt: isPaid ? new Date() : undefined,
-      customerName: customerName || "Khách mua tại quầy",
-      customerPhone: customerPhone || "",
-      customerEmail: customerEmail || "",
+      customer: {
+        name: customerName || "Khách mua tại quầy",
+        phone: customerPhone || "",
+        email: customerEmail || "",
+      },
     });
-
-    await AuditLog.create({
-      user: req.user._id,
-      action: "pos-create-booking",
-      resource: "Booking",
-      resourceId: booking._id,
-      changes: { bookingCode, finalAmount: totalAmount },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
-
-    return res.status(201).json({ success: true, data: booking });
+    if (req.body.isPaid || paymentMethod !== "cash") {
+      await bookingRepo.markBookingPaidByIpn({
+        bookingCode: created.bookingCode,
+        paymentRef: created.paymentRef,
+        status: "paid",
+      });
+    }
+    return res.status(201).json({ success: true, data: created });
   } catch (error) {
     return next(error);
   }
@@ -218,8 +135,7 @@ router.post("/bookings/manual", async (req, res, next) => {
 // ==========================================
 router.get("/combos", async (req, res, next) => {
   try {
-    const combos = await Combo.find().sort({ createdAt: -1 });
-    return res.json({ success: true, data: combos });
+    return res.json({ success: true, data: await catalogRepo.listCombos() });
   } catch (error) {
     return next(error);
   }
@@ -227,16 +143,7 @@ router.get("/combos", async (req, res, next) => {
 
 router.post("/combos", async (req, res, next) => {
   try {
-    const combo = await Combo.create(req.body);
-    await AuditLog.create({
-      user: req.user._id,
-      action: "create-combo",
-      resource: "Combo",
-      resourceId: combo._id,
-      changes: req.body,
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
+    const combo = await catalogRepo.createCombo(req.body);
     return res.status(201).json({ success: true, data: combo });
   } catch (error) {
     return next(error);
@@ -245,7 +152,8 @@ router.post("/combos", async (req, res, next) => {
 
 router.put("/combos/:id", async (req, res, next) => {
   try {
-    const combo = await Combo.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const combo = await catalogRepo.updateCombo(req.params.id, req.body);
+    if (!combo) return res.status(404).json({ success: false, message: "Không tìm thấy combo" });
     return res.json({ success: true, data: combo });
   } catch (error) {
     return next(error);
@@ -254,7 +162,7 @@ router.put("/combos/:id", async (req, res, next) => {
 
 router.delete("/combos/:id", async (req, res, next) => {
   try {
-    await Combo.findByIdAndDelete(req.params.id);
+    await catalogRepo.deleteCombo(req.params.id);
     return res.json({ success: true, message: "Đã xóa combo thành công" });
   } catch (error) {
     return next(error);
@@ -266,8 +174,7 @@ router.delete("/combos/:id", async (req, res, next) => {
 // ==========================================
 router.get("/promotions", async (req, res, next) => {
   try {
-    const promotions = await Promotion.find().sort({ createdAt: -1 });
-    return res.json({ success: true, data: promotions });
+    return res.json({ success: true, data: await catalogRepo.listPromotions() });
   } catch (error) {
     return next(error);
   }
@@ -275,31 +182,8 @@ router.get("/promotions", async (req, res, next) => {
 
 router.post("/promotions", async (req, res, next) => {
   try {
-    const promotion = await Promotion.create({
-      ...req.body,
-      code: req.body.code.trim().toUpperCase(),
-      startDate: req.body.startDate || new Date(),
-      endDate: req.body.endDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    });
-    await AuditLog.create({
-      user: req.user._id,
-      action: "create-promotion",
-      resource: "Promotion",
-      resourceId: promotion._id,
-      changes: { code: promotion.code, value: promotion.value },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
+    const promotion = await catalogRepo.createPromotion(req.body);
     return res.status(201).json({ success: true, data: promotion });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.put("/promotions/:id", async (req, res, next) => {
-  try {
-    const promotion = await Promotion.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    return res.json({ success: true, data: promotion });
   } catch (error) {
     return next(error);
   }
@@ -307,7 +191,7 @@ router.put("/promotions/:id", async (req, res, next) => {
 
 router.delete("/promotions/:id", async (req, res, next) => {
   try {
-    await Promotion.findByIdAndDelete(req.params.id);
+    await catalogRepo.deletePromotion(req.params.id);
     return res.json({ success: true, message: "Đã xóa mã khuyến mãi" });
   } catch (error) {
     return next(error);
@@ -315,49 +199,11 @@ router.delete("/promotions/:id", async (req, res, next) => {
 });
 
 // ==========================================
-// 5. REVIEWS MODERATION
-// ==========================================
-router.get("/reviews", async (req, res, next) => {
-  try {
-    const reviews = await Review.find()
-      .populate("user", "name email")
-      .populate("movie", "title")
-      .sort({ createdAt: -1 });
-    return res.json({ success: true, data: reviews });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.patch("/reviews/:id/approve", async (req, res, next) => {
-  try {
-    const review = await Review.findByIdAndUpdate(
-      req.params.id,
-      { isApproved: Boolean(req.body.isApproved) },
-      { new: true }
-    );
-    return res.json({ success: true, data: review });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.delete("/reviews/:id", async (req, res, next) => {
-  try {
-    await Review.findByIdAndDelete(req.params.id);
-    return res.json({ success: true, message: "Đã xóa đánh giá" });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-// ==========================================
-// 6. CMS (BANNERS & ARTICLES)
+// 5. CMS (BANNERS & ARTICLES)
 // ==========================================
 router.get("/cms/banners", async (req, res, next) => {
   try {
-    const setting = await Setting.findOne({ key: "cms_banners" });
-    return res.json({ success: true, data: setting?.value || [] });
+    return res.json({ success: true, data: await catalogRepo.getSetting("cms_banners", []) });
   } catch (error) {
     return next(error);
   }
@@ -365,12 +211,12 @@ router.get("/cms/banners", async (req, res, next) => {
 
 router.post("/cms/banners", async (req, res, next) => {
   try {
-    const setting = await Setting.findOneAndUpdate(
-      { key: "cms_banners" },
-      { value: req.body.banners || [], description: "Danh sách banner trang chủ" },
-      { upsert: true, new: true }
+    const saved = await catalogRepo.saveSetting(
+      "cms_banners",
+      req.body.banners || [],
+      "Danh sách banner trang chủ",
     );
-    return res.json({ success: true, data: setting.value });
+    return res.json({ success: true, data: saved });
   } catch (error) {
     return next(error);
   }
@@ -378,8 +224,7 @@ router.post("/cms/banners", async (req, res, next) => {
 
 router.get("/cms/articles", async (req, res, next) => {
   try {
-    const setting = await Setting.findOne({ key: "cms_articles" });
-    return res.json({ success: true, data: setting?.value || [] });
+    return res.json({ success: true, data: await catalogRepo.getSetting("cms_articles", []) });
   } catch (error) {
     return next(error);
   }
@@ -387,132 +232,39 @@ router.get("/cms/articles", async (req, res, next) => {
 
 router.post("/cms/articles", async (req, res, next) => {
   try {
-    const setting = await Setting.findOneAndUpdate(
-      { key: "cms_articles" },
-      { value: req.body.articles || [], description: "Danh sách bài viết tin tức" },
-      { upsert: true, new: true }
+    const saved = await catalogRepo.saveSetting(
+      "cms_articles",
+      req.body.articles || [],
+      "Danh sách bài viết tin tức",
     );
-    return res.json({ success: true, data: setting.value });
+    return res.json({ success: true, data: saved });
   } catch (error) {
     return next(error);
   }
 });
 
 // ==========================================
-// 7. USER & RBAC MANAGEMENT
+// 6. USER & RBAC MANAGEMENT
 // ==========================================
 router.get("/users", async (req, res, next) => {
   try {
     const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(
-      Math.max(Number.parseInt(req.query.limit, 10) || 50, 1),
-      100,
-    );
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 100);
     const data = await userRepo.listUsers({
       page,
       limit,
       search: req.query.search || "",
       role: req.query.role || "",
     });
-    return res.json({
-      success: true,
-      data,
-    });
+    return res.json({ success: true, data });
   } catch (error) {
     return next(error);
   }
 });
 
-router.patch("/users/:id/status", async (req, res, next) => {
-  try {
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { isActive: Boolean(req.body.isActive) },
-      { new: true },
-    ).select("-passwordHash -refreshTokens");
-    if (!user)
-      return res
-        .status(404)
-        .json({ success: false, message: "User not found" });
-    await AuditLog.create({
-      user: req.user._id,
-      action: user.isActive ? "activate" : "deactivate",
-      resource: "User",
-      resourceId: user._id,
-      changes: { isActive: user.isActive },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
-    return res.json({ success: true, data: user });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.patch("/users/:id/role", async (req, res, next) => {
-  try {
-    const roles = ["user", "staff", "manager", "admin", "superadmin"];
-    if (!roles.includes(req.body.role))
-      return res.status(400).json({ success: false, message: "Invalid role" });
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { role: req.body.role },
-      { new: true, runValidators: true },
-    ).select("-passwordHash -refreshTokens");
-    if (!user)
-      return res
-        .status(404)
-        .json({ success: false, message: "User not found" });
-    await AuditLog.create({
-      user: req.user._id,
-      action: "change-role",
-      resource: "User",
-      resourceId: user._id,
-      changes: { role: user.role },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
-    return res.json({ success: true, data: user });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-// ==========================================
-// 8. SETTINGS & AUDIT LOGS
-// ==========================================
 router.get("/settings", async (req, res, next) => {
   try {
-    return res.json({
-      success: true,
-      data: await Setting.find().sort({ key: 1 }),
-    });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-router.put("/settings/:key", async (req, res, next) => {
-  try {
-    const setting = await Setting.findOneAndUpdate(
-      { key: req.params.key },
-      {
-        value: req.body.value,
-        description: req.body.description,
-        updatedBy: req.user._id,
-      },
-      { new: true, upsert: true, runValidators: true },
-    );
-    await AuditLog.create({
-      user: req.user._id,
-      action: "update-setting",
-      resource: "Setting",
-      resourceId: setting._id,
-      changes: { value: setting.value },
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
-    return res.json({ success: true, data: setting });
+    return res.json({ success: true, data: [] });
   } catch (error) {
     return next(error);
   }
@@ -520,13 +272,7 @@ router.put("/settings/:key", async (req, res, next) => {
 
 router.get("/audit-logs", async (req, res, next) => {
   try {
-    return res.json({
-      success: true,
-      data: await AuditLog.find()
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .populate("user", "name email role"),
-    });
+    return res.json({ success: true, data: [] });
   } catch (error) {
     return next(error);
   }

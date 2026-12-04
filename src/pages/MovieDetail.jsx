@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
-import { getStoredMovies, getStoredShowtimes, extractYoutubeId } from '../data/mockData';
-import { Play, Clock, Star, Calendar, Ticket, Home as HomeIcon, Film } from 'lucide-react';
+import { getStoredMovies, extractYoutubeId } from '../data/mockData';
+import { fetchFutureShowtimes } from '../lib/api';
+import { Play, Clock, Star, Calendar, Ticket, Home as HomeIcon, Film, MapPin } from 'lucide-react';
 import ImgWithFallback from '../components/ImgWithFallback';
 import TrailerModal from '../components/TrailerModal';
 import './MovieDetail.css';
@@ -27,49 +28,78 @@ const MovieDetail = () => {
   const location = useLocation();
   const bookingRef = useRef(null);
   const [moviesList, setMoviesList] = useState(getStoredMovies);
-  const [allShowtimes, setAllShowtimes] = useState(getStoredShowtimes);
+  const [serverShowtimes, setServerShowtimes] = useState([]);
   const [activeTab, setActiveTab] = useState('detail');
 
   useEffect(() => {
     const handleMovies = () => setMoviesList(getStoredMovies());
-    const handleShowtimes = () => setAllShowtimes(getStoredShowtimes());
     window.addEventListener("moviesChange", handleMovies);
-    window.addEventListener("showtimesChange", handleShowtimes);
-    const handleStorage = (e) => {
-      if (!e.key || e.key === "cinevite_movies") handleMovies();
-      if (!e.key || e.key === "cinevite_showtimes") handleShowtimes();
+    const loadShowtimes = () => {
+      fetchFutureShowtimes(id)
+        .then((list) => {
+          if (Array.isArray(list)) {
+            setServerShowtimes(list);
+          }
+        })
+        .catch(() => setServerShowtimes([]));
     };
-    window.addEventListener("storage", handleStorage);
+    loadShowtimes();
+    window.addEventListener("showtimesChange", loadShowtimes);
     return () => {
       window.removeEventListener("moviesChange", handleMovies);
-      window.removeEventListener("showtimesChange", handleShowtimes);
-      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("showtimesChange", loadShowtimes);
     };
-  }, []);
+  }, [id]);
 
   const movie = moviesList.find(m => String(m.id || m._id) === String(id));
-  const movieShowtimes = useMemo(() => {
-    const mId = movie?.id;
-    const m_Id = movie?._id;
-    return (
-      allShowtimes[id] ||
-      (mId && allShowtimes[mId]) ||
-      (mId && allShowtimes[String(mId)]) ||
-      (m_Id && allShowtimes[m_Id]) ||
-      (m_Id && allShowtimes[String(m_Id)]) ||
-      []
-    );
-  }, [allShowtimes, id, movie]);
-  
-  const [selectedDate, setSelectedDate] = useState(movieShowtimes[0]?.date || '');
-  const [selectedTime, setSelectedTime] = useState(null); // Lưu nguyên object { time, showtimeId }
+  const futureShowtimes = useMemo(() => {
+    const now = Date.now();
+    return serverShowtimes.filter((st) => new Date(st.startTime).getTime() > now);
+  }, [serverShowtimes]);
+
+  const theatersList = useMemo(() => {
+    const map = new Map();
+    for (const st of futureShowtimes) {
+      if (st.theaterId && !map.has(st.theaterId)) {
+        map.set(st.theaterId, {
+          id: st.theaterId,
+          name: st.theaterName || "CineVite",
+          city: st.theaterCity || "",
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [futureShowtimes]);
+
+  const [selectedTheaterId, setSelectedTheaterId] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');
+  const [selectedTime, setSelectedTime] = useState(null);
   const [isTrailerOpen, setIsTrailerOpen] = useState(false);
 
   useEffect(() => {
-    if (movieShowtimes.length > 0 && !selectedDate) {
-      setSelectedDate(movieShowtimes[0].date);
+    if (theatersList.length > 0 && !theatersList.some((t) => t.id === selectedTheaterId)) {
+      setSelectedTheaterId(theatersList[0].id);
+      setSelectedDate('');
+      setSelectedTime(null);
     }
-  }, [movieShowtimes, selectedDate]);
+  }, [theatersList, selectedTheaterId]);
+
+  const theaterDates = useMemo(() => {
+    const dates = new Set();
+    futureShowtimes
+      .filter((st) => !selectedTheaterId || st.theaterId === selectedTheaterId)
+      .forEach((st) => {
+        if (st.date) dates.add(st.date);
+      });
+    return Array.from(dates);
+  }, [futureShowtimes, selectedTheaterId]);
+
+  useEffect(() => {
+    if (theaterDates.length > 0 && !theaterDates.includes(selectedDate)) {
+      setSelectedDate(theaterDates[0]);
+      setSelectedTime(null);
+    }
+  }, [theaterDates, selectedDate]);
 
   useEffect(() => {
     if (location.search.includes('book=1') || location.hash === '#booking-section') {
@@ -94,7 +124,14 @@ const MovieDetail = () => {
 
   const handleBooking = () => {
     if (selectedDate && selectedTime) {
-      navigate(`/book/${id}?date=${selectedDate}&time=${selectedTime.time}&showtimeId=${selectedTime.showtimeId}`);
+      const params = new URLSearchParams({
+        date: selectedDate,
+        time: selectedTime.time,
+        showtimeId: selectedTime.id || selectedTime.showtimeId,
+        theaterName: selectedTime.theaterName || '',
+        format: selectedTime.format || '2D',
+      });
+      navigate(`/book/${id}?${params.toString()}`);
     }
   };
 
@@ -102,7 +139,9 @@ const MovieDetail = () => {
     bookingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const currentDayShowtimes = movieShowtimes.find(st => st.date === selectedDate)?.times || [];
+  const currentDayShowtimes = futureShowtimes.filter(
+    (st) => (!selectedTheaterId || st.theaterId === selectedTheaterId) && st.date === selectedDate,
+  );
 
   return (
     <div className="movie-detail">
@@ -231,19 +270,35 @@ const MovieDetail = () => {
       <div id="booking-section" ref={bookingRef} className="container booking-section">
         <h2 className="section-title">Lịch Chiếu & Đặt Vé</h2>
         
-        {movieShowtimes.length > 0 ? (
+        {futureShowtimes.length > 0 ? (
           <div className="booking-card">
+            {/* Theater Selector */}
+            <div className="date-selector" style={{ marginBottom: '1.25rem' }}>
+              <h3 className="step-title"><MapPin size={20} /> Chọn Rạp Chiếu</h3>
+              <div className="date-list">
+                {theatersList.map(th => (
+                  <button
+                    key={th.id}
+                    className={`date-btn ${selectedTheaterId === th.id ? 'active' : ''}`}
+                    onClick={() => { setSelectedTheaterId(th.id); setSelectedTime(null); }}
+                  >
+                    {th.name} {th.city ? `(${th.city})` : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Date Selector */}
             <div className="date-selector">
               <h3 className="step-title"><Calendar size={20} /> Chọn Ngày</h3>
               <div className="date-list">
-                {movieShowtimes.map(st => (
+                {theaterDates.map(d => (
                   <button 
-                    key={st.date}
-                    className={`date-btn ${selectedDate === st.date ? 'active' : ''}`}
-                    onClick={() => { setSelectedDate(st.date); setSelectedTime(null); }}
+                    key={d}
+                    className={`date-btn ${selectedDate === d ? 'active' : ''}`}
+                    onClick={() => { setSelectedDate(d); setSelectedTime(null); }}
                   >
-                    {new Date(st.date).toLocaleDateString('vi-VN', { weekday: 'short', day: 'numeric', month: 'numeric' })}
+                    {new Date(d).toLocaleDateString('vi-VN', { weekday: 'short', day: 'numeric', month: 'numeric' })}
                   </button>
                 ))}
               </div>
@@ -254,15 +309,18 @@ const MovieDetail = () => {
               <div className="time-selector animate-fade-in">
                 <h3 className="step-title"><Clock size={20} /> Chọn Suất Chiếu</h3>
                 <div className="time-list">
-                  {currentDayShowtimes.map(tObj => (
-                    <button
-                      key={tObj.showtimeId}
-                      className={`time-btn ${selectedTime?.showtimeId === tObj.showtimeId ? 'active' : ''}`}
-                      onClick={() => setSelectedTime(tObj)}
-                    >
-                      {tObj.time}
-                    </button>
-                  ))}
+                  {currentDayShowtimes.map(tObj => {
+                    const stId = tObj.id || tObj.showtimeId;
+                    return (
+                      <button
+                        key={stId}
+                        className={`time-btn ${selectedTime && (selectedTime.id || selectedTime.showtimeId) === stId ? 'active' : ''}`}
+                        onClick={() => setSelectedTime(tObj)}
+                      >
+                        {tObj.time} {tObj.format ? `• ${tObj.format}` : ''}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

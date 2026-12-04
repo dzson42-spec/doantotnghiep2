@@ -47,3 +47,31 @@ export const sendPasswordResetEmail = async ({ to, name, resetToken }) => {
 
   return { delivered: true, channel: "smtp" };
 };
+
+export const sendTicketEmail = async ({ to, booking }) => {
+  if (!to) return { delivered: false, channel: "none" };
+  const transporter = createTransporter();
+  if (!transporter) {
+    return { delivered: false, channel: "unconfigured" };
+  }
+
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    to,
+    subject: `[CineVite] Vé điện tử ${booking.bookingCode} - ${booking.movieTitle}`,
+    text: [
+      `Xin chào ${booking.customerName || "Quý khách"},`,
+      "",
+      `Mã vé: ${booking.bookingCode}`,
+      `Phim: ${booking.movieTitle}`,
+      `Rạp: ${booking.theaterName || "CineVite"} (${booking.auditoriumName || ""})`,
+      `Suất chiếu: ${booking.showTime} - ${booking.showDate}`,
+      `Ghế: ${(booking.clientSeatLabels || []).join(", ")}`,
+      `Tổng thanh toán: ${Number(booking.finalAmount || 0).toLocaleString("vi-VN")} đ`,
+      "",
+      "Vui lòng xuất trình mã QR tại rạp để check-in.",
+    ].join("\n"),
+  });
+
+  return { delivered: true, channel: "smtp" };
+};

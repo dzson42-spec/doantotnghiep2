@@ -28,7 +28,7 @@ import {
   CheckCircle,
   AlertCircle,
 } from "lucide-react";
-import { adminApiRequest as apiRequest, adminLogin as login, adminLogout as logout } from "../lib/api";
+import { adminApiRequest as apiRequest, adminLogin as login, adminLogout as logout, checkInTicket } from "../lib/api";
 import {
   getStoredMovies,
   saveStoredMovies,
@@ -650,10 +650,26 @@ const AdminApp = () => {
     }
   };
 
-  const handleScanTicket = (inputCode) => {
-    const code = (inputCode || scanInput).trim().toUpperCase();
-    if (!code) return;
+  const handleScanTicket = async (inputCode) => {
+    const raw = (inputCode || scanInput).trim();
+    if (!raw) return;
 
+    const isSignedQr = raw.startsWith("CV1.");
+    if (isSignedQr) {
+      try {
+        const checked = await checkInTicket({ qrToken: raw });
+        setScannedTicket(checked);
+        setScanStatus("used_now");
+        loadData(true);
+      } catch (err) {
+        setScannedTicket(null);
+        setScanStatus(err.status === 409 ? "used" : "not_found");
+        setMessage(err.message || "Mã QR không hợp lệ");
+      }
+      return;
+    }
+
+    const code = raw.toUpperCase();
     const found = bookings.find(
       (b) =>
         (b.bookingCode && b.bookingCode.toUpperCase() === code) ||
@@ -667,7 +683,7 @@ const AdminApp = () => {
     }
 
     setScannedTicket(found);
-    if (found.status === "paid") {
+    if (found.status === "paid" || found.status === "confirmed") {
       setScanStatus("valid");
     } else if (found.status === "used") {
       setScanStatus("used");
@@ -679,9 +695,19 @@ const AdminApp = () => {
   };
 
   const handleConfirmCheckin = async (bookingId) => {
-    await updateBookingStatus(bookingId, "used");
-    setScanStatus("used_now");
-    setScannedTicket((prev) => (prev ? { ...prev, status: "used" } : null));
+    try {
+      const target = bookings.find((b) => b._id === bookingId || b.id === bookingId || b.bookingCode === bookingId);
+      const checked = await checkInTicket({
+        qrToken: target?.qrToken,
+        bookingCode: target?.bookingCode || bookingId,
+      });
+      setScanStatus("used_now");
+      setScannedTicket(checked);
+      loadData(true);
+    } catch (err) {
+      setMessage(err.message || "Không thể check-in vé");
+      if (err.status === 409) setScanStatus("used");
+    }
   };
 
   // 3. Combos CRUD

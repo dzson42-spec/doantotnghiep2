@@ -3,7 +3,15 @@ import { useNavigate, Link } from "react-router-dom";
 import { CheckCircle, ArrowLeft, Loader2, Sparkles, Tag, Check } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import ImgWithFallback from "../components/ImgWithFallback";
-import { apiRequest, register, validatePromotion, claimGuestBooking } from "../lib/api";
+import {
+  apiRequest,
+  register,
+  validatePromotion,
+  claimGuestBooking,
+  fetchCombos,
+  createSandboxPayment,
+  confirmSandboxPaymentIpn,
+} from "../lib/api";
 import { validatePasswordPolicy } from "../utils/passwordPolicy";
 import { addStoredBooking } from "../data/mockData";
 import "./Checkout.css";
@@ -15,6 +23,10 @@ const Checkout = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [ticketCode, setTicketCode] = useState("");
+  const [completedBooking, setCompletedBooking] = useState(null);
+  const [pendingSandbox, setPendingSandbox] = useState(null);
+  const [combosList, setCombosList] = useState([]);
+  const [comboCounts, setComboCounts] = useState({});
   
   // Coupon state
   const [couponCode, setCouponCode] = useState("");
@@ -60,11 +72,31 @@ const Checkout = () => {
     navigate("/");
   }, [navigate]);
 
+  useEffect(() => {
+    fetchCombos()
+      .then((list) => {
+        if (Array.isArray(list)) setCombosList(list);
+      })
+      .catch(() => setCombosList([]));
+  }, []);
+
   if (!booking) return null;
 
-  const originalTotal = Number(booking.totalPrice || 0);
+  const seatTotal = Number(booking.totalPrice || 0);
+  const comboTotal = combosList.reduce(
+    (sum, c) => sum + Number(c.price || 0) * Number(comboCounts[c.id || c._id] || 0),
+    0,
+  );
+  const originalTotal = seatTotal + comboTotal;
   const discountAmount = appliedCoupon ? appliedCoupon.discount : 0;
   const finalTotal = Math.max(0, originalTotal - discountAmount);
+
+  const updateComboQty = (comboId, delta) => {
+    setComboCounts((prev) => {
+      const next = Math.max(0, Math.min(10, (prev[comboId] || 0) + delta));
+      return { ...prev, [comboId]: next };
+    });
+  };
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -78,7 +110,7 @@ const Checkout = () => {
     setCouponError("");
     setCouponMessage("");
     try {
-      const data = await validatePromotion(code, originalTotal);
+      const data = await validatePromotion(code, originalTotal, formData.email);
       setAppliedCoupon(data);
       setCouponMessage(`Áp dụng thành công: ${data.name}`);
       setCouponCode(code);
@@ -103,24 +135,16 @@ const Checkout = () => {
     setIsLoading(true);
 
     try {
-      // 1. Update local seat cache
-      const currentSeatsStr = localStorage.getItem(`seats_${booking.showtimeId}`);
-      if (currentSeatsStr) {
-        const currentSeats = JSON.parse(currentSeatsStr);
-        const bookedSeatIds = booking.selectedSeats.map((s) => s.id);
-        const updatedSeats = currentSeats.map((s) =>
-          bookedSeatIds.includes(s.id) ? { ...s, status: "booked" } : s,
-        );
-        localStorage.setItem(`seats_${booking.showtimeId}`, JSON.stringify(updatedSeats));
-      }
+      const selectedCombos = Object.entries(comboCounts)
+        .filter(([, qty]) => qty > 0)
+        .map(([comboId, quantity]) => ({ comboId, quantity }));
 
-      // 2. Call backend client-complete for BOTH guest & logged in user
       const payload = {
-        booking: {
-          ...booking,
-          discount: discountAmount,
-          finalAmount: finalTotal,
-        },
+        showtimeId: booking.showtimeId,
+        seatIds: booking.selectedSeats.map((s) => s.id),
+        holdToken: booking.holdToken || null,
+        combos: selectedCombos,
+        promoCode: appliedCoupon?.code || "",
         paymentMethod: formData.paymentMethod,
         customer: {
           name: formData.name,
@@ -134,33 +158,48 @@ const Checkout = () => {
         body: JSON.stringify(payload),
       });
 
-      const completedTicketCode = savedBooking.bookingCode;
+      if (formData.paymentMethod !== "cash") {
+        const sandbox = await createSandboxPayment(savedBooking.bookingCode, formData.paymentMethod);
+        setPendingSandbox({ ...sandbox, booking: savedBooking });
+        return;
+      }
 
-      // 3. Save local booking history & synchronize to Admin
-      const bookingRecord = {
-        _id: savedBooking._id || completedTicketCode,
-        bookingCode: completedTicketCode,
-        movie: { title: booking.movie.title, poster: booking.movie.poster },
-        date: booking.date,
-        time: booking.time,
-        showtimeId: booking.showtimeId,
-        seats: booking.selectedSeats,
-        totalAmount: originalTotal,
-        discount: discountAmount,
-        finalAmount: finalTotal,
-        status: formData.paymentMethod === "cash" ? "pending" : "paid",
-        customerName: formData.name,
-        customerEmail: formData.email,
-        customerPhone: formData.phone,
-        createdAt: new Date().toISOString(),
-      };
-      addStoredBooking(bookingRecord);
-
-      setTicketCode(completedTicketCode);
+      addStoredBooking(savedBooking);
+      setCompletedBooking(savedBooking);
+      setTicketCode(savedBooking.bookingCode);
       setIsSuccess(true);
       localStorage.removeItem("tempBooking");
     } catch (error) {
       setPaymentError(error.message || "Không thể hoàn tất thanh toán");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSandboxIpn = async (resultCode) => {
+    if (!pendingSandbox) return;
+    setIsLoading(true);
+    setPaymentError("");
+    try {
+      const finalized = await confirmSandboxPaymentIpn({
+        bookingCode: pendingSandbox.bookingCode,
+        paymentRef: pendingSandbox.paymentRef,
+        provider: pendingSandbox.provider,
+        resultCode,
+        signature: pendingSandbox.signature,
+      });
+      setPendingSandbox(null);
+      if (resultCode !== 0) {
+        setPaymentError("Giao dịch đã bị hủy tại cổng thanh toán sandbox.");
+        return;
+      }
+      addStoredBooking(finalized);
+      setCompletedBooking(finalized);
+      setTicketCode(finalized.bookingCode);
+      setIsSuccess(true);
+      localStorage.removeItem("tempBooking");
+    } catch (err) {
+      setPaymentError(err.message || "Lỗi xác nhận IPN");
     } finally {
       setIsLoading(false);
     }
@@ -205,13 +244,53 @@ const Checkout = () => {
     }).format(price);
   };
 
+  if (pendingSandbox) {
+    return (
+      <div className="container success-container animate-fade-in" style={{ maxWidth: "560px" }}>
+        <h1 className="success-title">Cổng Thanh Toán Sandbox ({pendingSandbox.provider.toUpperCase()})</h1>
+        <p className="success-message">
+          Đơn vé <strong>#{pendingSandbox.bookingCode}</strong> đang ở trạng thái <strong>Chờ thanh toán (pending)</strong>.
+          Số tiền: <strong>{formatPrice(pendingSandbox.amount)}</strong>.
+        </p>
+        {paymentError && <div className="checkout-error" role="alert">{paymentError}</div>}
+        <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={isLoading}
+            onClick={() => handleSandboxIpn(0)}
+          >
+            {isLoading ? "Đang xác nhận IPN..." : "Xác nhận thanh toán thành công (IPN)"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={isLoading}
+            onClick={() => handleSandboxIpn(1)}
+          >
+            Hủy giao dịch
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (isSuccess) {
+    const finalStatus = completedBooking?.status || (formData.paymentMethod === "cash" ? "pending" : "paid");
+    const displayTheater = completedBooking?.theaterName || booking.theaterName || "CineVite";
+    const displayFinalAmount = completedBooking?.finalAmount ?? finalTotal;
+    const qrPayload = completedBooking?.qrToken || ticketCode;
+
     return (
       <div className="container success-container animate-fade-in">
         <CheckCircle size={80} className="success-icon" />
-        <h1 className="success-title">Thanh Toán Thành Công!</h1>
+        <h1 className="success-title">
+          {finalStatus === "paid" ? "Thanh Toán Thành Công!" : "Đặt Vé Thành Công!"}
+        </h1>
         <p className="success-message">
-          Cảm ơn <strong>{formData.name}</strong> đã đặt vé. Thông tin vé đã được gửi đến email <strong>{formData.email}</strong>.
+          {completedBooking?.emailSent
+            ? <>Cảm ơn <strong>{formData.name}</strong> đã đặt vé. Thông tin vé đã được gửi đến email <strong>{formData.email}</strong>.</>
+            : <>Cảm ơn <strong>{formData.name}</strong> đã đặt vé. Vui lòng lưu mã vé và mã QR bên dưới để vào rạp.</>}
         </p>
 
         <div className="ticket-card">
@@ -237,10 +316,10 @@ const Checkout = () => {
                 <strong>Ghế:</strong> {booking.selectedSeats.map((s) => s.id).join(", ")}
               </p>
               <p>
-                <strong>Rạp:</strong> CineVite Landmark
+                <strong>Rạp:</strong> {displayTheater}
               </p>
               <p>
-                <strong>Trạng thái:</strong> {formData.paymentMethod === "cash" ? "Chờ thanh toán tại quầy" : "Đã thanh toán"}
+                <strong>Trạng thái:</strong> {finalStatus === "pending" ? "Chờ thanh toán tại quầy" : "Đã thanh toán"}
               </p>
               {discountAmount > 0 && (
                 <p>
@@ -248,7 +327,7 @@ const Checkout = () => {
                 </p>
               )}
               <p>
-                <strong>Tổng thanh toán:</strong> {formatPrice(finalTotal)}
+                <strong>Tổng thanh toán:</strong> {formatPrice(displayFinalAmount)}
               </p>
             </div>
             <div
@@ -260,8 +339,8 @@ const Checkout = () => {
               }}
             >
               <QRCodeSVG
-                value={`https://cinevite.local/ticket/${ticketCode}`}
-                size={100}
+                value={qrPayload}
+                size={110}
               />
             </div>
           </div>
@@ -481,7 +560,7 @@ const Checkout = () => {
             />
             <div>
               <h3 className="summary-movie-title">{booking.movie.title}</h3>
-              <p className="summary-text">CineVite Landmark</p>
+              <p className="summary-text">{booking.theaterName || "CineVite"}</p>
               <p className="summary-text">
                 {booking.time} - {new Date(booking.date).toLocaleDateString("vi-VN")}
               </p>
@@ -499,6 +578,46 @@ const Checkout = () => {
               </div>
             ))}
           </div>
+
+          {/* Combo F&B Section */}
+          {combosList.length > 0 && (
+            <div className="summary-items" style={{ marginTop: "1rem" }}>
+              <h4 className="summary-subtitle">Combo Bắp & Nước (F&amp;B)</h4>
+              {combosList.map((combo) => {
+                const cId = combo.id || combo._id;
+                const qty = comboCounts[cId] || 0;
+                return (
+                  <div key={cId} className="summary-row" style={{ alignItems: "center", gap: "8px" }}>
+                    <div style={{ flex: 1 }}>
+                      <div className="label">{combo.name}</div>
+                      <small style={{ color: "hsl(var(--color-text-secondary))" }}>
+                        {formatPrice(combo.price)}
+                      </small>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      <button
+                        type="button"
+                        className="coupon-btn"
+                        style={{ padding: "2px 8px" }}
+                        onClick={() => updateComboQty(cId, -1)}
+                      >
+                        -
+                      </button>
+                      <span>{qty}</span>
+                      <button
+                        type="button"
+                        className="coupon-btn"
+                        style={{ padding: "2px 8px" }}
+                        onClick={() => updateComboQty(cId, 1)}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Coupon / Voucher Section */}
           <div className="coupon-section">

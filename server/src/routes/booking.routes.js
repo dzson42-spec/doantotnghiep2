@@ -2,14 +2,13 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import {
   cancelBooking,
-  claimBooking,
+  checkInBooking,
   createClientBooking,
-  expireBookings,
   getBooking,
+  getShowtimeSeats,
   guestLookupBooking,
   holdSeats,
   listBookings,
-  mockPayBooking,
 } from "../controllers/booking.controller.js";
 import { optionalAuth, requireAuth, requireRoles } from "../middleware/auth.middleware.js";
 
@@ -28,31 +27,29 @@ const lookupLimiter = rateLimit({
 
 // Public / Guest accessible routes
 router.get("/lookup", lookupLimiter, guestLookupBooking);
-router.post("/client-complete", optionalAuth, createClientBooking);
+router.get("/showtimes/:showtimeId/seats", getShowtimeSeats);
 router.post("/hold-seats", optionalAuth, holdSeats);
+router.post("/client-complete", optionalAuth, createClientBooking);
 
 // Member / Account routes
 router.get("/my", requireAuth, listBookings);
-router.post("/claim", requireAuth, claimBooking);
 
-// Admin routes
-router.get(
-  "/admin/expire",
-  requireAuth,
-  requireRoles("admin", "superadmin"),
-  expireBookings,
-);
+// Staff / Admin routes
 router.get(
   "/admin",
   requireAuth,
   requireRoles("staff", "manager", "admin", "superadmin"),
   listBookings,
 );
+router.post(
+  "/check-in",
+  requireAuth,
+  requireRoles("staff", "manager", "admin", "superadmin"),
+  checkInBooking,
+);
 
 // Individual booking routes
 router.get("/:id", optionalAuth, getBooking);
 router.post("/:id/cancel", optionalAuth, cancelBooking);
-router.post("/:id/pay-mock", optionalAuth, mockPayBooking);
 
 export default router;
-

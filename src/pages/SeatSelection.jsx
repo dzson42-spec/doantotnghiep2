@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { getStoredMovies, generateSeats } from '../data/mockData';
+import { getStoredMovies } from '../data/mockData';
+import { fetchShowtimeSeats, holdShowtimeSeats } from '../lib/api';
 import { Armchair, Info } from 'lucide-react';
 import ImgWithFallback from '../components/ImgWithFallback';
 import './SeatSelection.css';
@@ -13,16 +14,33 @@ const SeatSelection = () => {
   const date = searchParams.get('date');
   const time = searchParams.get('time');
   const showtimeId = searchParams.get('showtimeId');
+  const theaterNameParam = searchParams.get('theaterName') || '';
+  const formatParam = searchParams.get('format') || '';
   const moviesList = getStoredMovies();
   const movie = moviesList.find(m => String(m.id || m._id) === String(id));
 
   const [seats, setSeats] = useState([]);
+  const [showtimeInfo, setShowtimeInfo] = useState(null);
   const [selectedSeats, setSelectedSeats] = useState([]);
+  const [holdError, setHoldError] = useState('');
+  const [isHolding, setIsHolding] = useState(false);
   const [timeLeft, setTimeLeft] = useState(300); // 5 minutes (5 * 60)
 
-  useEffect(() => {
-    setSeats(generateSeats(showtimeId));
+  const loadSeatMap = useCallback(() => {
+    if (!showtimeId) return;
+    fetchShowtimeSeats(showtimeId)
+      .then((data) => {
+        if (data?.seats) setSeats(data.seats);
+        if (data?.showtime) setShowtimeInfo(data.showtime);
+      })
+      .catch((err) => {
+        setHoldError(err.message || 'Không thể tải sơ đồ ghế từ máy chủ');
+      });
   }, [showtimeId]);
+
+  useEffect(() => {
+    loadSeatMap();
+  }, [loadSeatMap]);
 
   useEffect(() => {
     if (timeLeft <= 0) {
@@ -47,7 +65,8 @@ const SeatSelection = () => {
   };
 
   const handleSeatClick = (seat) => {
-    if (seat.status === 'booked') return;
+    if (seat.status === 'booked' || seat.status === 'held') return;
+    setHoldError('');
 
     const isSelected = selectedSeats.some(s => s.id === seat.id);
     
@@ -68,19 +87,36 @@ const SeatSelection = () => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(price);
   };
 
-  const handleContinue = () => {
-    if (selectedSeats.length === 0) return;
-    // Lưu tạm vào state hoặc localStorage
-    const bookingData = {
-      movie,
-      date,
-      time,
-      showtimeId,
-      selectedSeats,
-      totalPrice
-    };
-    localStorage.setItem('tempBooking', JSON.stringify(bookingData));
-    navigate('/checkout');
+  const handleContinue = async () => {
+    if (selectedSeats.length === 0 || isHolding) return;
+    setIsHolding(true);
+    setHoldError('');
+    try {
+      const hold = await holdShowtimeSeats({
+        showtimeId,
+        seatIds: selectedSeats.map((s) => s.id),
+      });
+      const bookingData = {
+        movie,
+        date,
+        time,
+        showtimeId,
+        theaterName: showtimeInfo?.theaterName || theaterNameParam || 'CineVite',
+        auditoriumName: showtimeInfo?.auditoriumName || '',
+        format: showtimeInfo?.format || formatParam || '2D',
+        selectedSeats,
+        totalPrice,
+        holdToken: hold.holdToken,
+        expiresAt: hold.expiresAt,
+      };
+      localStorage.setItem('tempBooking', JSON.stringify(bookingData));
+      navigate('/checkout');
+    } catch (err) {
+      setHoldError(err.message || 'Ghế đã có người giữ hoặc đặt trước');
+      loadSeatMap();
+    } finally {
+      setIsHolding(false);
+    }
   };
 
   return (
@@ -104,9 +140,9 @@ const SeatSelection = () => {
                     return (
                       <button
                         key={seat.id}
-                        className={`seat-btn ${seat.type} ${seat.status} ${isSelected ? 'selected' : ''}`}
+                        className={`seat-btn ${seat.type} ${seat.status === 'held' ? 'booked' : seat.status} ${isSelected ? 'selected' : ''}`}
                         onClick={() => handleSeatClick(seat)}
-                        disabled={seat.status === 'booked'}
+                        disabled={seat.status === 'booked' || seat.status === 'held'}
                         title={`${seat.id} - ${formatPrice(seat.price)}`}
                       >
                         <Armchair size={seat.type === 'couple' ? 32 : 24} className="seat-icon" />
@@ -177,6 +213,12 @@ const SeatSelection = () => {
               <span>Tổng cộng:</span>
               <span className="total-price">{formatPrice(totalPrice)}</span>
             </div>
+
+            {holdError && (
+              <div style={{ color: '#ef4444', fontSize: '0.9rem', marginBottom: '0.75rem' }} role="alert">
+                {holdError}
+              </div>
+            )}
 
             {selectedSeats.length > 0 ? (
               <button className="btn btn-primary btn-full animate-fade-in" onClick={handleContinue}>

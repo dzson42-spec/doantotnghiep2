@@ -7,7 +7,13 @@ import {
 
 const API_URL = (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) || "/api";
 
-const STRICT_BACKEND_PREFIXES = ["/auth/", "/admin/", "/bookings/lookup", "/bookings/admin"];
+const STRICT_BACKEND_PREFIXES = [
+  "/auth/",
+  "/admin/",
+  "/bookings/",
+  "/payments/",
+  "/promotions/",
+];
 
 const isStrictBackendPath = (path) =>
   STRICT_BACKEND_PREFIXES.some((prefix) => path.startsWith(prefix));
@@ -56,8 +62,15 @@ const handleMockApi = (path, options = {}) => {
     return getStoredTheaters();
   }
 
-  if (path === "/showtimes") {
+  if (path === "/showtimes" || path.startsWith("/showtimes?")) {
     return getStoredShowtimes();
+  }
+
+  if (path === "/combos") {
+    return [
+      { id: "cb1", name: "Combo Bắp Rang & Nước Ngọt", price: 65000, description: "1 Bắp ngọt lớn + 1 Coca 32oz" },
+      { id: "cb2", name: "Couple Combo Siêu Tiết Kiệm", price: 99000, description: "1 Bắp phô mai lớn + 2 Coca 32oz" },
+    ];
   }
 
   if (path === "/bookings/client-complete" && method === "POST") {
@@ -69,12 +82,12 @@ const handleMockApi = (path, options = {}) => {
       date: body.booking?.date || new Date().toISOString().split("T")[0],
       time: body.booking?.time || "19:00",
       showtimeId: body.booking?.showtimeId,
-      theaterName: "CineVite Landmark",
+      theaterName: body.booking?.theaterName || "CineVite Landmark",
       seats: body.booking?.selectedSeats || [],
       totalAmount: body.booking?.totalPrice || 0,
       discount: body.booking?.discount || 0,
       finalAmount: body.booking?.finalAmount || body.booking?.totalPrice || 0,
-      status: body.paymentMethod === "cash" ? "pending" : "paid",
+      status: "pending",
       customerName: body.customer?.name || "Khách hàng",
       customerEmail: body.customer?.email || "khachhang@cinevite.demo",
       customerPhone: body.customer?.phone || "0900000000",
@@ -134,31 +147,56 @@ export const logout = async () => {
   window.dispatchEvent(new Event("authChange"));
 };
 
-export const validatePromotion = async (code, orderAmount) => {
-  const upperCode = (code || "").trim().toUpperCase();
-  const amt = Number(orderAmount) || 0;
+export const fetchTheaters = async () => apiRequest("/theaters");
 
-  const samplePromotions = {
-    CINEVITE10: { name: "Giảm 10% tổng đơn", discount: Math.round(amt * 0.1) },
-    VIP20K: { name: "Giảm 20.000đ cho đơn từ 50k", minOrder: 50000, discount: 20000 },
-    CHAOBANMOI: { name: "Ưu đãi bạn mới giảm 30.000đ", minOrder: 80000, discount: 30000 },
-  };
-
-  const promo = samplePromotions[upperCode];
-  if (promo) {
-    if (promo.minOrder && amt < promo.minOrder) {
-      throw new Error(`Đơn hàng tối thiểu phải từ ${promo.minOrder.toLocaleString("vi-VN")} đ để áp dụng mã này.`);
-    }
-    return {
-      code: upperCode,
-      name: promo.name,
-      discount: promo.discount,
-      finalAmount: Math.max(0, amt - promo.discount),
-    };
-  }
-
-  throw new Error("Mã giảm giá không hợp lệ hoặc đã hết hạn.");
+export const fetchFutureShowtimes = async (movieId) => {
+  const query = movieId ? `?movieId=${encodeURIComponent(movieId)}` : "";
+  return apiRequest(`/showtimes${query}`);
 };
+
+export const fetchCombos = async () => apiRequest("/combos");
+
+export const fetchShowtimeSeats = async (showtimeId) =>
+  apiRequest(`/bookings/showtimes/${encodeURIComponent(showtimeId)}/seats`);
+
+export const holdShowtimeSeats = async ({ showtimeId, seatIds, holdToken }) =>
+  apiRequest("/bookings/hold-seats", {
+    method: "POST",
+    body: JSON.stringify({ showtimeId, seatIds, holdToken }),
+  });
+
+export const validatePromotion = async (code, orderAmount, email = "") => {
+  return apiRequest("/promotions/validate", {
+    method: "POST",
+    body: JSON.stringify({ code, orderAmount, email }),
+  });
+};
+
+export const createSandboxPayment = async (bookingCode, provider) =>
+  apiRequest("/payments/sandbox/create", {
+    method: "POST",
+    body: JSON.stringify({ bookingCode, provider }),
+  });
+
+export const confirmSandboxPaymentIpn = async ({ bookingCode, paymentRef, provider, resultCode, signature }) =>
+  apiRequest("/payments/sandbox/ipn", {
+    method: "POST",
+    body: JSON.stringify({ bookingCode, paymentRef, provider, resultCode, signature }),
+  });
+
+export const checkInTicket = async ({ qrToken, bookingCode, showtimeId }) =>
+  apiRequest("/bookings/check-in", {
+    method: "POST",
+    body: JSON.stringify({ qrToken, bookingCode, showtimeId }),
+  });
+
+export const fetchMyBookings = async () => apiRequest("/bookings/my");
+
+export const cancelUserBooking = async (bookingIdOrCode, reason = "") =>
+  apiRequest(`/bookings/${encodeURIComponent(bookingIdOrCode)}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
 
 export const lookupGuestBooking = async (code, contact) => {
   const cleanCode = (code || "").trim().toUpperCase().replace(/^#/, "");

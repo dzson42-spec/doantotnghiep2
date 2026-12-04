@@ -1,12 +1,25 @@
-import * as bookingService from "../services/booking.service.js";
+import * as bookingRepo from "../repositories/booking.repository.js";
+import { sendTicketEmail } from "../utils/mailer.js";
+
+export const getShowtimeSeats = async (req, res, next) => {
+  try {
+    const data = await bookingRepo.getSeatMapForShowtime(req.params.showtimeId);
+    return res.json({ success: true, data });
+  } catch (error) {
+    return next(error);
+  }
+};
 
 export const holdSeats = async (req, res, next) => {
   try {
-    const booking = await bookingService.holdSeats({
-      user: req.user,
-      ...req.body,
+    const { showtimeId, seatIds, holdToken } = req.body;
+    const hold = await bookingRepo.holdSeats({
+      showtimeId,
+      seatIds,
+      userId: req.user?.id || null,
+      holdToken,
     });
-    return res.status(201).json({ success: true, data: booking });
+    return res.status(201).json({ success: true, data: hold });
   } catch (error) {
     return next(error);
   }
@@ -14,13 +27,28 @@ export const holdSeats = async (req, res, next) => {
 
 export const createClientBooking = async (req, res, next) => {
   try {
-    const booking = await bookingService.createClientBooking({
+    const { booking: bData, seatIds, showtimeId, holdToken, combos, promoCode, paymentMethod, customer } = req.body;
+    const resolvedShowtimeId = showtimeId || bData?.showtimeId;
+    const resolvedSeatIds = seatIds || (bData?.selectedSeats || []).map((s) => s.id);
+
+    const created = await bookingRepo.createServerPricedBooking({
       user: req.user,
-      booking: req.body.booking,
-      paymentMethod: req.body.paymentMethod,
-      customer: req.body.customer,
+      showtimeId: resolvedShowtimeId,
+      seatIds: resolvedSeatIds,
+      holdToken,
+      combos: combos || bData?.combos || [],
+      promoCode: promoCode || bData?.promoCode || "",
+      paymentMethod: paymentMethod || "momo",
+      customer,
     });
-    return res.status(201).json({ success: true, data: booking });
+
+    let emailSent = false;
+    if (created.status === "paid" && created.customerEmail) {
+      const mailRes = await sendTicketEmail({ to: created.customerEmail, booking: created });
+      emailSent = Boolean(mailRes?.delivered);
+    }
+
+    return res.status(201).json({ success: true, data: { ...created, emailSent } });
   } catch (error) {
     return next(error);
   }
@@ -28,11 +56,12 @@ export const createClientBooking = async (req, res, next) => {
 
 export const listBookings = async (req, res, next) => {
   try {
-    const data = await bookingService.listBookings({
-      user: req.user,
-      query: req.query,
-    });
-    return res.json({ success: true, data });
+    if (req.baseUrl.includes("admin") || req.path.includes("admin")) {
+      const items = await bookingRepo.listAllBookings();
+      return res.json({ success: true, data: { items } });
+    }
+    const items = await bookingRepo.listBookingsForUser(req.user);
+    return res.json({ success: true, data: { items } });
   } catch (error) {
     return next(error);
   }
@@ -40,7 +69,10 @@ export const listBookings = async (req, res, next) => {
 
 export const getBooking = async (req, res, next) => {
   try {
-    const booking = await bookingService.getBooking(req.params.id, req.user);
+    const booking = await bookingRepo.findBookingByIdOrCode(req.params.id);
+    if (!booking) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy đơn đặt vé" });
+    }
     return res.json({ success: true, data: booking });
   } catch (error) {
     return next(error);
@@ -49,10 +81,10 @@ export const getBooking = async (req, res, next) => {
 
 export const cancelBooking = async (req, res, next) => {
   try {
-    const booking = await bookingService.cancelBooking(
+    const booking = await bookingRepo.cancelBookingWithRefund(
       req.params.id,
       req.user,
-      req.body.reason,
+      req.body?.reason,
     );
     return res.json({ success: true, data: booking });
   } catch (error) {
@@ -60,23 +92,15 @@ export const cancelBooking = async (req, res, next) => {
   }
 };
 
-export const mockPayBooking = async (req, res, next) => {
+export const checkInBooking = async (req, res, next) => {
   try {
-    const booking = await bookingService.mockPayBooking(
-      req.params.id,
-      req.user,
-      req.body.method,
-    );
-    return res.json({ success: true, data: booking });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-export const expireBookings = async (req, res, next) => {
-  try {
-    const count = await bookingService.expireHeldBookings();
-    return res.json({ success: true, data: { expired: count } });
+    const { qrToken, bookingCode, showtimeId } = req.body;
+    const booking = await bookingRepo.checkInBookingByQrOrCode({
+      qrToken,
+      bookingCode,
+      showtimeId,
+    });
+    return res.json({ success: true, data: booking, message: "Check-in vé thành công!" });
   } catch (error) {
     return next(error);
   }
@@ -91,24 +115,14 @@ export const guestLookupBooking = async (req, res, next) => {
         message: "Vui lòng nhập đầy đủ Mã vé và Số điện thoại hoặc Email",
       });
     }
-    const booking = await bookingService.lookupBooking(code, contact);
-    return res.json({ success: true, data: booking });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-export const claimBooking = async (req, res, next) => {
-  try {
-    const { code } = req.body;
-    if (!code) {
-      return res.status(400).json({
+    const booking = await bookingRepo.findExactBookingByCodeAndContact(code, contact);
+    if (!booking) {
+      return res.status(404).json({
         success: false,
-        message: "Mã vé không được để trống",
+        message: "Không tìm thấy vé phù hợp với mã và thông tin liên hệ đã cung cấp",
       });
     }
-    const booking = await bookingService.claimBooking(code, req.user._id);
-    return res.json({ success: true, data: booking, message: "Liên kết vé vào tài khoản thành công" });
+    return res.json({ success: true, data: booking });
   } catch (error) {
     return next(error);
   }

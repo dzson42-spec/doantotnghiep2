@@ -8,7 +8,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { apiRequest, logout } from "../lib/api";
+import { apiRequest, logout, fetchMyBookings, cancelUserBooking } from "../lib/api";
 import "./AccountPage.css";
 
 const AccountPage = () => {
@@ -57,24 +57,22 @@ const AccountPage = () => {
     }
     const historyKey = user.email || "guest";
     const refreshHistory = () => {
-      try {
-        const localHistory = JSON.parse(
-          localStorage.getItem(`booking_history_${historyKey}`) || "[]",
-        );
-        const all = JSON.parse(localStorage.getItem("cinevite_all_bookings") || "[]");
-        const userBookings = (Array.isArray(all) ? all : []).filter(
-          (b) => b && b.customerEmail?.toLowerCase() === user.email?.toLowerCase()
-        );
-        const combined = [...(Array.isArray(localHistory) ? localHistory : []), ...userBookings];
-        const unique = [
-          ...new Map(
-            combined.filter(Boolean).map((item) => [item.bookingCode || item._id, item]),
-          ).values(),
-        ];
-        setBookings(unique);
-      } catch (err) {
-        console.error("Error refreshing account history:", err);
-      }
+      fetchMyBookings()
+        .then((res) => {
+          if (Array.isArray(res?.items)) {
+            setBookings(res.items);
+          }
+        })
+        .catch(() => {
+          try {
+            const localHistory = JSON.parse(
+              localStorage.getItem(`booking_history_${historyKey}`) || "[]",
+            );
+            setBookings(Array.isArray(localHistory) ? localHistory : []);
+          } catch {
+            setBookings([]);
+          }
+        });
     };
 
     refreshHistory();
@@ -90,40 +88,25 @@ const AccountPage = () => {
     return null;
   }
 
-  const cancelBooking = (booking) => {
-    if (!window.confirm(`Hủy vé ${booking.bookingCode}?`)) return;
-    const historyKey = user.email || "guest";
-    const history = JSON.parse(
-      localStorage.getItem(`booking_history_${historyKey}`) || "[]",
-    );
-    const updatedHistory = history.map((item) =>
-      item._id === booking._id ? { ...item, status: "cancelled" } : item,
-    );
-    localStorage.setItem(
-      `booking_history_${historyKey}`,
-      JSON.stringify(updatedHistory),
-    );
-    if (booking.showtimeId) {
-      const seats = JSON.parse(
-        localStorage.getItem(`seats_${booking.showtimeId}`) || "[]",
-      );
-      const bookedIds = (booking.seats || []).map((seat) => seat.id);
-      localStorage.setItem(
-        `seats_${booking.showtimeId}`,
-        JSON.stringify(
-          seats.map((seat) =>
-            bookedIds.includes(seat.id)
-              ? { ...seat, status: "available" }
-              : seat,
-          ),
+  const cancelBooking = async (booking) => {
+    if (!window.confirm(`Hủy vé ${booking.bookingCode}? (Hoàn 100% nếu hủy trước >=24h, 50% trước >=2h, 0% dưới 2h; không hủy khi suất đã chiếu)`)) return;
+    setError("");
+    setMessage("");
+    try {
+      const updated = await cancelUserBooking(booking.bookingCode || booking._id);
+      setBookings((current) =>
+        current.map((item) =>
+          (item.bookingCode || item._id) === (booking.bookingCode || booking._id) ? updated : item,
         ),
       );
+      setMessage(
+        updated.refundAmount > 0
+          ? `Đã hủy vé ${booking.bookingCode}. Số tiền hoàn: ${Number(updated.refundAmount).toLocaleString("vi-VN")} đ.`
+          : `Đã hủy vé ${booking.bookingCode}.`,
+      );
+    } catch (err) {
+      setError(err.message || "Không thể hủy vé");
     }
-    setBookings((current) =>
-      current.map((item) =>
-        item._id === booking._id ? { ...item, status: "cancelled" } : item,
-      ),
-    );
   };
 
   const saveProfile = async (event) => {
