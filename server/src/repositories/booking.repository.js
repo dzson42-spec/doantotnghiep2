@@ -10,6 +10,79 @@ const memoryBookings = [];
 const memorySeatLocks = new Map(); // `${showtimeId}:${seatId}` -> { showtimeId, seatId, holdToken, userId, expiresAt }
 let bookingsSeeded = false;
 
+catalogRepo.registerActiveShowtimeBookingChecker(async (showtimeId) => {
+  ensureBookingsSeeded();
+  return memoryBookings.some(
+    (b) => String(b.showtimeId) === String(showtimeId) && ["paid", "confirmed", "used"].includes(b.status),
+  );
+});
+
+const parseJsonField = (val, fallback = []) => {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === "string") {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+};
+
+const mapBookingRow = (row) => {
+  if (!row) return null;
+  const seatLabels = parseJsonField(row.seat_labels, []);
+  const combos = parseJsonField(row.combos_json, []);
+  const seats = seatLabels.map((sid) => {
+    const str = String(sid);
+    const r = str[0] || "A";
+    const c = Number(str.slice(1)) || 1;
+    return { id: str, row: r, col: c, type: getSeatType(r) };
+  });
+  return {
+    _id: row.id,
+    id: row.id,
+    bookingCode: row.booking_code,
+    userId: row.user_id || null,
+    showtimeId: row.showtime_id || null,
+    movieTitle: row.movie_title,
+    movie: { title: row.movie_title },
+    showDate: row.show_date || "",
+    date: row.show_date || "",
+    showTime: row.show_time || "",
+    time: row.show_time || "",
+    theaterId: row.theater_id || null,
+    theaterName: row.theater_name || "",
+    auditoriumName: row.auditorium_name || "",
+    format: row.format || "2D",
+    seats,
+    clientSeatLabels: seatLabels,
+    combos,
+    seatAmount: Number(row.seat_amount || 0),
+    comboAmount: Number(row.combo_amount || 0),
+    totalAmount: Number(row.total_amount || 0),
+    discount: Number(row.discount || 0),
+    finalAmount: Number(row.final_amount || 0),
+    promoCode: row.promo_code || null,
+    status: row.status,
+    paymentMethod: row.payment_method || null,
+    paymentRef: row.payment_ref || null,
+    qrToken: row.qr_token || null,
+    refundAmount: Number(row.refund_amount || 0),
+    refundStatus: row.refund_status || null,
+    customerName: row.customer_name || "",
+    customerEmail: row.customer_email || "",
+    customerPhone: row.customer_phone || "",
+    paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+    confirmedAt: row.confirmed_at ? new Date(row.confirmed_at).toISOString() : null,
+    usedAt: row.used_at ? new Date(row.used_at).toISOString() : null,
+    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+    cancelReason: row.cancel_reason || null,
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+  };
+};
+
 export const signQrToken = ({ bookingCode, showtimeId }) => {
   const payload = Buffer.from(JSON.stringify({ bookingCode, showtimeId })).toString("base64url");
   const sig = crypto.createHmac("sha256", QR_SECRET).update(payload).digest("base64url");
@@ -126,6 +199,30 @@ export const cleanExpiredSeatLocks = () => {
   }
 };
 
+export const expireHeldBookings = async () => {
+  if (getDbDriver() === "memory") {
+    ensureBookingsSeeded();
+    cleanExpiredSeatLocks();
+    const now = Date.now();
+    let modified = 0;
+    for (const b of memoryBookings) {
+      if (b.status === "held" && b.expiresAt && new Date(b.expiresAt).getTime() <= now) {
+        b.status = "expired";
+        modified += 1;
+      }
+    }
+    return modified;
+  }
+
+  const pool = getPool();
+  const [res] = await pool.query(
+    `UPDATE bookings SET status = 'expired'
+     WHERE status = 'held' AND expires_at IS NOT NULL AND expires_at <= NOW()`,
+  );
+  await pool.query(`DELETE FROM seat_locks WHERE expires_at <= NOW()`);
+  return res.affectedRows || 0;
+};
+
 export const computeSeatPrice = (row, basePrice = 80000) => {
   const base = Number(basePrice || 80000);
   if (row === "H") return Math.round(base * 2.2);
@@ -140,9 +237,6 @@ export const getSeatType = (row) => {
 };
 
 export const getSeatMapForShowtime = async (showtimeId) => {
-  ensureBookingsSeeded();
-  cleanExpiredSeatLocks();
-
   const showtime = await catalogRepo.getShowtimeById(showtimeId);
   if (!showtime) {
     const err = new Error("Không tìm thấy suất chiếu");
@@ -151,16 +245,37 @@ export const getSeatMapForShowtime = async (showtimeId) => {
   }
 
   const bookedSeats = new Set();
-  for (const b of memoryBookings) {
-    if (String(b.showtimeId) === String(showtimeId) && ACTIVE_BOOKING_STATUSES.includes(b.status)) {
-      (b.clientSeatLabels || []).forEach((s) => bookedSeats.add(s));
-    }
-  }
+  const heldSeats = new Set();
 
-  const heldSeats = new Map();
-  for (const lock of memorySeatLocks.values()) {
-    if (String(lock.showtimeId) === String(showtimeId) && lock.expiresAt > Date.now()) {
-      heldSeats.set(lock.seatId, lock);
+  if (getDbDriver() === "memory") {
+    ensureBookingsSeeded();
+    cleanExpiredSeatLocks();
+    for (const b of memoryBookings) {
+      if (String(b.showtimeId) === String(showtimeId) && ACTIVE_BOOKING_STATUSES.includes(b.status)) {
+        (b.clientSeatLabels || []).forEach((s) => bookedSeats.add(s));
+      }
+    }
+    for (const lock of memorySeatLocks.values()) {
+      if (String(lock.showtimeId) === String(showtimeId) && lock.expiresAt > Date.now()) {
+        heldSeats.add(lock.seatId);
+      }
+    }
+  } else {
+    const pool = getPool();
+    await pool.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+    const [bRows] = await pool.query(
+      `SELECT seat_labels FROM bookings WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used')`,
+      [showtimeId],
+    );
+    for (const r of bRows) {
+      parseJsonField(r.seat_labels, []).forEach((s) => bookedSeats.add(String(s).toUpperCase()));
+    }
+    const [lRows] = await pool.query(
+      `SELECT seat_id FROM seat_locks WHERE showtime_id = ? AND expires_at > NOW()`,
+      [showtimeId],
+    );
+    for (const r of lRows) {
+      heldSeats.add(String(r.seat_id).toUpperCase());
     }
   }
 
@@ -185,9 +300,6 @@ export const getSeatMapForShowtime = async (showtimeId) => {
 };
 
 export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken = null }) => {
-  ensureBookingsSeeded();
-  cleanExpiredSeatLocks();
-
   const showtime = await catalogRepo.getShowtimeById(showtimeId);
   if (!showtime) {
     const err = new Error("Không tìm thấy suất chiếu");
@@ -207,49 +319,123 @@ export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken 
     throw err;
   }
 
-  // Check if already booked
-  for (const b of memoryBookings) {
-    if (String(b.showtimeId) === String(showtimeId) && ACTIVE_BOOKING_STATUSES.includes(b.status)) {
-      const conflict = uniqueSeatIds.find((sid) => (b.clientSeatLabels || []).includes(sid));
+  const token = holdToken || `hold_${crypto.randomUUID()}`;
+  const now = Date.now();
+  const expiresAt = now + HOLD_TTL_MS;
+
+  if (getDbDriver() === "memory") {
+    ensureBookingsSeeded();
+    cleanExpiredSeatLocks();
+
+    for (const b of memoryBookings) {
+      if (String(b.showtimeId) === String(showtimeId) && ACTIVE_BOOKING_STATUSES.includes(b.status)) {
+        const conflict = uniqueSeatIds.find((sid) => (b.clientSeatLabels || []).includes(sid));
+        if (conflict) {
+          const err = new Error(`Ghế ${conflict} đã được đặt bởi khách hàng khác`);
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+
+    for (const sid of uniqueSeatIds) {
+      const existingLock = memorySeatLocks.get(`${showtimeId}:${sid}`);
+      if (existingLock && existingLock.expiresAt > now && existingLock.holdToken !== token) {
+        const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+
+    for (const sid of uniqueSeatIds) {
+      memorySeatLocks.set(`${showtimeId}:${sid}`, {
+        showtimeId: String(showtimeId),
+        seatId: sid,
+        holdToken: token,
+        userId: userId ? String(userId) : null,
+        expiresAt,
+      });
+    }
+
+    return {
+      holdToken: token,
+      showtimeId: String(showtimeId),
+      seatIds: uniqueSeatIds,
+      expiresAt: new Date(expiresAt).toISOString(),
+      ttlSeconds: Math.floor(HOLD_TTL_MS / 1000),
+    };
+  }
+
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+
+    await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+
+    const placeholders = uniqueSeatIds.map(() => "?").join(", ");
+    const [locks] = await conn.query(
+      `SELECT seat_id, hold_token, expires_at FROM seat_locks
+       WHERE showtime_id = ? AND seat_id IN (${placeholders}) FOR UPDATE`,
+      [showtimeId, ...uniqueSeatIds],
+    );
+    for (const lock of locks) {
+      if (lock.hold_token !== token) {
+        const err = new Error(`Ghế ${lock.seat_id} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+
+    const [bookedRows] = await conn.query(
+      `SELECT seat_labels FROM bookings
+       WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used') FOR UPDATE`,
+      [showtimeId],
+    );
+    for (const row of bookedRows) {
+      const labels = parseJsonField(row.seat_labels, []).map((s) => String(s).toUpperCase());
+      const conflict = uniqueSeatIds.find((sid) => labels.includes(sid));
       if (conflict) {
         const err = new Error(`Ghế ${conflict} đã được đặt bởi khách hàng khác`);
         err.statusCode = 409;
         throw err;
       }
     }
-  }
 
-  // Check if held by another token
-  const token = holdToken || `hold_${crypto.randomUUID()}`;
-  const now = Date.now();
-  for (const sid of uniqueSeatIds) {
-    const existingLock = memorySeatLocks.get(`${showtimeId}:${sid}`);
-    if (existingLock && existingLock.expiresAt > now && existingLock.holdToken !== token) {
-      const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
-      err.statusCode = 409;
-      throw err;
+    for (const sid of uniqueSeatIds) {
+      try {
+        await conn.query(
+          `INSERT INTO seat_locks (showtime_id, seat_id, hold_token, user_id, expires_at)
+           VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))
+           ON DUPLICATE KEY UPDATE
+             hold_token = VALUES(hold_token),
+             user_id = VALUES(user_id),
+             expires_at = VALUES(expires_at)`,
+          [showtimeId, sid, token, userId ? String(userId) : null],
+        );
+      } catch (insertErr) {
+        if (insertErr?.code === "ER_DUP_ENTRY") {
+          const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
+          err.statusCode = 409;
+          throw err;
+        }
+        throw insertErr;
+      }
     }
-  }
 
-  // Acquire locks atomically with 5-minute TTL
-  const expiresAt = now + HOLD_TTL_MS;
-  for (const sid of uniqueSeatIds) {
-    memorySeatLocks.set(`${showtimeId}:${sid}`, {
-      showtimeId: String(showtimeId),
-      seatId: sid,
+    await conn.commit();
+    return {
       holdToken: token,
-      userId: userId ? String(userId) : null,
-      expiresAt,
-    });
+      showtimeId: String(showtimeId),
+      seatIds: uniqueSeatIds,
+      expiresAt: new Date(expiresAt).toISOString(),
+      ttlSeconds: Math.floor(HOLD_TTL_MS / 1000),
+    };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-
-  return {
-    holdToken: token,
-    showtimeId: String(showtimeId),
-    seatIds: uniqueSeatIds,
-    expiresAt: new Date(expiresAt).toISOString(),
-    ttlSeconds: Math.floor(HOLD_TTL_MS / 1000),
-  };
 };
 
 export const createServerPricedBooking = async ({

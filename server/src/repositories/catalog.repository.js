@@ -256,6 +256,108 @@ export const computeMovieStatus = (movie, futureShowtimes = []) => {
   return movie.status || "ended";
 };
 
+const mapMovieRow = (r) => {
+  if (!r) return null;
+  return {
+    id: r.id,
+    _id: r.id,
+    title: r.title,
+    duration: Number(r.duration || 120),
+    genre: r.genre || "",
+    synopsis: r.synopsis || "",
+    ageRating: r.age_rating || "P",
+    language: r.language || "Tiếng Việt",
+    status: r.status || "showing",
+    poster: r.poster || "",
+    backdrop: r.backdrop || "",
+    trailerUrl: r.trailer_url || "",
+    cast: r.cast_list || "",
+    isActive: Boolean(r.is_active ?? true),
+    createdAt: r.created_at || null,
+  };
+};
+
+const mapTheaterRow = (r) => {
+  if (!r) return null;
+  return {
+    id: r.id,
+    _id: r.id,
+    name: r.name,
+    city: r.city,
+    address: r.address,
+    isActive: Boolean(r.is_active ?? true),
+  };
+};
+
+const mapAuditoriumRow = (r) => {
+  if (!r) return null;
+  return {
+    id: r.id,
+    _id: r.id,
+    theaterId: r.theater_id,
+    name: r.name,
+    format: r.format || "2D",
+    totalSeats: Number(r.total_seats || 96),
+    isActive: Boolean(r.is_active ?? true),
+  };
+};
+
+const mapShowtimeRow = (r) => {
+  if (!r) return null;
+  const dt = new Date(r.start_time);
+  return {
+    id: r.id,
+    _id: r.id,
+    movieId: r.movie_id,
+    theaterId: r.theater_id,
+    auditoriumId: r.auditorium_id,
+    format: r.format || "2D",
+    basePrice: Number(r.base_price || 80000),
+    startTime: dt.toISOString(),
+    isActive: Boolean(r.is_active ?? true),
+    date: dt.toISOString().split("T")[0],
+    time: dt.toTimeString().slice(0, 5),
+    movieTitle: r.movie_title || "",
+    theaterName: r.theater_name || "",
+    theaterCity: r.theater_city || "",
+    auditoriumName: r.auditorium_name || "",
+  };
+};
+
+const mapComboRow = (r) => {
+  if (!r) return null;
+  return {
+    id: r.id,
+    _id: r.id,
+    name: r.name,
+    description: r.description || "",
+    price: Number(r.price),
+    originalPrice: Number(r.original_price ?? r.price),
+    image: r.image || "",
+    isActive: Boolean(r.is_active ?? true),
+  };
+};
+
+const mapPromoRow = (r) => {
+  if (!r) return null;
+  return {
+    id: r.id,
+    _id: r.id,
+    code: r.code,
+    name: r.name,
+    type: r.type || "fixed",
+    value: Number(r.value),
+    minOrderAmount: Number(r.min_order_amount || 0),
+    maxDiscount: r.max_discount !== null && r.max_discount !== undefined ? Number(r.max_discount) : null,
+    usageLimit: Number(r.usage_limit || 100),
+    usedCount: Number(r.used_count || 0),
+    perUserLimit: Number(r.per_user_limit || 1),
+    startDate: new Date(r.start_date).toISOString(),
+    endDate: new Date(r.end_date).toISOString(),
+    isActive: Boolean(r.is_active ?? true),
+  };
+};
+
 // MOVIES
 export const listMovies = async () => {
   if (getDbDriver() === "memory") {
@@ -269,7 +371,9 @@ export const listMovies = async () => {
       .map((m) => ({ ...m, status: computeMovieStatus(m, futureSt) }));
   }
   const [rows] = await getPool().query("SELECT * FROM movies WHERE is_active = 1 ORDER BY created_at DESC");
-  return rows;
+  const [stRows] = await getPool().query("SELECT id, movie_id, start_time FROM showtimes WHERE is_active = 1 AND start_time > NOW()");
+  const futureSt = stRows.map((s) => ({ id: s.id, movieId: s.movie_id, startTime: s.start_time }));
+  return rows.map(mapMovieRow).map((m) => ({ ...m, status: computeMovieStatus(m, futureSt) }));
 };
 
 export const getMovieById = async (id) => {
@@ -284,7 +388,11 @@ export const getMovieById = async (id) => {
     return { ...m, status: computeMovieStatus(m, futureSt) };
   }
   const [rows] = await getPool().query("SELECT * FROM movies WHERE id = ? LIMIT 1", [id]);
-  return rows[0] || null;
+  if (!rows[0]) return null;
+  const [stRows] = await getPool().query("SELECT id, movie_id, start_time FROM showtimes WHERE is_active = 1 AND movie_id = ? AND start_time > NOW()", [id]);
+  const futureSt = stRows.map((s) => ({ id: s.id, movieId: s.movie_id, startTime: s.start_time }));
+  const mapped = mapMovieRow(rows[0]);
+  return { ...mapped, status: computeMovieStatus(mapped, futureSt) };
 };
 
 export const createMovie = async (data) => {
@@ -336,7 +444,7 @@ export const listTheaters = async () => {
     return Array.from(memoryTheaters.values()).filter((t) => t.isActive);
   }
   const [rows] = await getPool().query("SELECT * FROM theaters WHERE is_active = 1");
-  return rows;
+  return rows.map(mapTheaterRow);
 };
 
 export const createTheater = async (data) => {
@@ -362,7 +470,7 @@ export const listAuditoriums = async () => {
     return Array.from(memoryAuditoriums.values()).filter((a) => a.isActive);
   }
   const [rows] = await getPool().query("SELECT * FROM auditoriums WHERE is_active = 1");
-  return rows;
+  return rows.map(mapAuditoriumRow);
 };
 
 // SHOWTIMES (Future-only for public, all for admin if requested)
@@ -378,22 +486,28 @@ export const listShowtimes = async ({ movieId, theaterId, includePast = false } 
       .sort((a, b) => new Date(a.startTime) - new Date(b.startTime))
       .map(enrichShowtime);
   }
-  const conditions = ["is_active = 1"];
+  const conditions = ["s.is_active = 1"];
   const params = [];
-  if (!includePast) conditions.push("start_time > NOW()");
+  if (!includePast) conditions.push("s.start_time > NOW()");
   if (movieId) {
-    conditions.push("movie_id = ?");
+    conditions.push("s.movie_id = ?");
     params.push(movieId);
   }
   if (theaterId) {
-    conditions.push("theater_id = ?");
+    conditions.push("s.theater_id = ?");
     params.push(theaterId);
   }
   const [rows] = await getPool().query(
-    `SELECT * FROM showtimes WHERE ${conditions.join(" AND ")} ORDER BY start_time ASC`,
+    `SELECT s.*, m.title AS movie_title, t.name AS theater_name, t.city AS theater_city, a.name AS auditorium_name
+     FROM showtimes s
+     LEFT JOIN movies m ON m.id = s.movie_id
+     LEFT JOIN theaters t ON t.id = s.theater_id
+     LEFT JOIN auditoriums a ON a.id = s.auditorium_id
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY s.start_time ASC`,
     params,
   );
-  return rows;
+  return rows.map(mapShowtimeRow);
 };
 
 export const getShowtimeById = async (id) => {
@@ -402,9 +516,19 @@ export const getShowtimeById = async (id) => {
     const st = memoryShowtimes.get(String(id));
     return st ? enrichShowtime(st) : null;
   }
-  const [rows] = await getPool().query("SELECT * FROM showtimes WHERE id = ? LIMIT 1", [id]);
-  return rows[0] || null;
+  const [rows] = await getPool().query(
+    `SELECT s.*, m.title AS movie_title, t.name AS theater_name, t.city AS theater_city, a.name AS auditorium_name
+     FROM showtimes s
+     LEFT JOIN movies m ON m.id = s.movie_id
+     LEFT JOIN theaters t ON t.id = s.theater_id
+     LEFT JOIN auditoriums a ON a.id = s.auditorium_id
+     WHERE s.id = ? LIMIT 1`,
+    [id],
+  );
+  return mapShowtimeRow(rows[0]);
 };
+
+const CLEANUP_MINUTES = 15;
 
 export const createShowtime = async ({ movieId, theaterId, auditoriumId, format = "2D", basePrice = 80000, startTime }) => {
   const dt = new Date(startTime);
@@ -413,34 +537,120 @@ export const createShowtime = async ({ movieId, theaterId, auditoriumId, format 
     err.statusCode = 400;
     throw err;
   }
-  const id = `st_${crypto.randomUUID().slice(0, 8)}`;
-  const showtime = {
-    id,
-    _id: id,
-    movieId: String(movieId),
-    theaterId: String(theaterId),
-    auditoriumId: String(auditoriumId),
-    format,
-    basePrice: Number(basePrice),
-    startTime: dt.toISOString(),
-    isActive: true,
-  };
+  const targetMovie = await getMovieById(movieId);
+  const newDurationMin = Number(targetMovie?.duration || 120) + CLEANUP_MINUTES;
+  const newStartMs = dt.getTime();
+  const newEndMs = newStartMs + newDurationMin * 60000;
+
   if (getDbDriver() === "memory") {
     ensureCatalogSeeded();
+    for (const existing of memoryShowtimes.values()) {
+      if (!existing.isActive || String(existing.auditoriumId) !== String(auditoriumId)) continue;
+      const existMovie = memoryMovies.get(String(existing.movieId));
+      const existDurMin = Number(existMovie?.duration || 120) + CLEANUP_MINUTES;
+      const existStartMs = new Date(existing.startTime).getTime();
+      const existEndMs = existStartMs + existDurMin * 60000;
+      if (newStartMs < existEndMs && existStartMs < newEndMs) {
+        const err = new Error("Trùng lịch phòng chiếu");
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+    const id = `st_${crypto.randomUUID().slice(0, 8)}`;
+    const showtime = {
+      id,
+      _id: id,
+      movieId: String(movieId),
+      theaterId: String(theaterId),
+      auditoriumId: String(auditoriumId),
+      format,
+      basePrice: Number(basePrice),
+      startTime: dt.toISOString(),
+      isActive: true,
+    };
     memoryShowtimes.set(id, showtime);
     return enrichShowtime(showtime);
   }
+
+  const [existingRows] = await getPool().query(
+    `SELECT s.id, s.start_time, COALESCE(m.duration, 120) AS duration
+     FROM showtimes s
+     LEFT JOIN movies m ON m.id = s.movie_id
+     WHERE s.is_active = 1 AND s.auditorium_id = ?`,
+    [auditoriumId],
+  );
+  for (const row of existingRows) {
+    const existStartMs = new Date(row.start_time).getTime();
+    const existEndMs = existStartMs + (Number(row.duration || 120) + CLEANUP_MINUTES) * 60000;
+    if (newStartMs < existEndMs && existStartMs < newEndMs) {
+      const err = new Error("Trùng lịch phòng chiếu");
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
+  const id = `st_${crypto.randomUUID().slice(0, 8)}`;
   await getPool().query(
     "INSERT INTO showtimes (id, movie_id, theater_id, auditorium_id, format, base_price, start_time) VALUES (?, ?, ?, ?, ?, ?, ?)",
     [id, movieId, theaterId, auditoriumId, format, Number(basePrice), dt],
   );
-  return showtime;
+  return getShowtimeById(id);
+};
+
+const WEEKLY_SLOTS = ["09:00", "11:30", "14:15", "16:45", "19:15", "21:45"];
+
+export const createWeeklyShowtimes = async ({ movieId, theaterId, auditoriumId, format = "2D", basePrice = 80000 }) => {
+  const created = [];
+  const now = new Date();
+  for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
+    const day = new Date(now);
+    day.setDate(now.getDate() + dayOffset);
+    for (const slot of WEEKLY_SLOTS) {
+      const [hh, mm] = slot.split(":").map(Number);
+      const slotDate = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh, mm, 0, 0);
+      if (slotDate.getTime() <= Date.now()) continue;
+      try {
+        const st = await createShowtime({
+          movieId,
+          theaterId,
+          auditoriumId,
+          format,
+          basePrice,
+          startTime: slotDate.toISOString(),
+        });
+        created.push(st);
+      } catch (err) {
+        if (err.statusCode === 409) continue; // skip existing / overlapping slots
+        throw err;
+      }
+    }
+  }
+  return { createdCount: created.length, showtimes: created };
+};
+
+let activeShowtimeChecker = null;
+export const registerActiveShowtimeBookingChecker = (fn) => {
+  activeShowtimeChecker = fn;
 };
 
 export const deleteShowtime = async (id) => {
   if (getDbDriver() === "memory") {
     ensureCatalogSeeded();
+    if (activeShowtimeChecker && (await activeShowtimeChecker(id))) {
+      const err = new Error("Không thể xóa suất chiếu đã có vé thanh toán hoặc đã xác nhận");
+      err.statusCode = 409;
+      throw err;
+    }
     return memoryShowtimes.delete(String(id));
+  }
+  const [rows] = await getPool().query(
+    `SELECT id FROM bookings WHERE showtime_id = ? AND status IN ('paid', 'confirmed', 'used') LIMIT 1`,
+    [id],
+  );
+  if (rows.length > 0) {
+    const err = new Error("Không thể xóa suất chiếu đã có vé thanh toán hoặc đã xác nhận");
+    err.statusCode = 409;
+    throw err;
   }
   await getPool().query("UPDATE showtimes SET is_active = 0 WHERE id = ?", [id]);
   return true;
@@ -453,7 +663,7 @@ export const listCombos = async () => {
     return Array.from(memoryCombos.values()).filter((c) => c.isActive);
   }
   const [rows] = await getPool().query("SELECT * FROM combos WHERE is_active = 1");
-  return rows;
+  return rows.map(mapComboRow);
 };
 
 export const getComboById = async (id) => {
@@ -462,7 +672,7 @@ export const getComboById = async (id) => {
     return memoryCombos.get(String(id)) || null;
   }
   const [rows] = await getPool().query("SELECT * FROM combos WHERE id = ? LIMIT 1", [id]);
-  return rows[0] || null;
+  return mapComboRow(rows[0]);
 };
 
 export const createCombo = async (data) => {
@@ -517,7 +727,7 @@ export const listPromotions = async () => {
     return Array.from(memoryPromotions.values());
   }
   const [rows] = await getPool().query("SELECT * FROM promotions ORDER BY created_at DESC");
-  return rows;
+  return rows.map(mapPromoRow);
 };
 
 export const createPromotion = async (data) => {
@@ -560,7 +770,7 @@ export const deletePromotion = async (id) => {
   return true;
 };
 
-export const validateAndComputePromotion = async ({ code, orderAmount, userId = null, email = "" }) => {
+export const validateAndComputePromotion = async ({ code, orderAmount, userId = null, email = "", conn = null }) => {
   const normalizedCode = String(code || "").trim().toUpperCase();
   const normalizedEmail = String(email || "").trim().toLowerCase();
   if (!normalizedCode) {
@@ -569,10 +779,21 @@ export const validateAndComputePromotion = async ({ code, orderAmount, userId = 
     throw err;
   }
 
-  ensureCatalogSeeded();
-  const promo = Array.from(memoryPromotions.values()).find(
-    (p) => p.code.toUpperCase() === normalizedCode && p.isActive,
-  );
+  let promo = null;
+  if (getDbDriver() === "memory") {
+    ensureCatalogSeeded();
+    promo = Array.from(memoryPromotions.values()).find(
+      (p) => p.code.toUpperCase() === normalizedCode && p.isActive,
+    );
+  } else {
+    const executor = conn || getPool();
+    const [rows] = await executor.query(
+      "SELECT * FROM promotions WHERE UPPER(code) = ? AND is_active = 1 LIMIT 1",
+      [normalizedCode],
+    );
+    promo = mapPromoRow(rows[0]);
+  }
+
   if (!promo) {
     const err = new Error("Mã giảm giá không tồn tại hoặc đã bị vô hiệu hóa");
     err.statusCode = 404;
@@ -601,12 +822,24 @@ export const validateAndComputePromotion = async ({ code, orderAmount, userId = 
   }
 
   if (userId || normalizedEmail) {
-    const userUses = memoryPromoUsages.filter(
-      (u) =>
-        u.promotionId === promo.id &&
-        ((userId && u.userId === String(userId)) ||
-          (normalizedEmail && u.email === normalizedEmail)),
-    ).length;
+    let userUses = 0;
+    if (getDbDriver() === "memory") {
+      userUses = memoryPromoUsages.filter(
+        (u) =>
+          u.promotionId === promo.id &&
+          ((userId && u.userId === String(userId)) ||
+            (normalizedEmail && u.email === normalizedEmail)),
+      ).length;
+    } else {
+      const executor = conn || getPool();
+      const [usageRows] = await executor.query(
+        `SELECT COUNT(*) AS cnt FROM promotion_usages
+         WHERE promotion_id = ?
+           AND ((? IS NOT NULL AND user_id = ?) OR (? <> '' AND LOWER(customer_email) = ?))`,
+        [promo.id, userId || null, userId || null, normalizedEmail, normalizedEmail],
+      );
+      userUses = Number(usageRows[0]?.cnt || 0);
+    }
     if (userUses >= promo.perUserLimit) {
       const err = new Error("Bạn đã sử dụng mã giảm giá này đạt giới hạn cho phép");
       err.statusCode = 400;
@@ -632,18 +865,27 @@ export const validateAndComputePromotion = async ({ code, orderAmount, userId = 
   };
 };
 
-export const recordPromotionUsage = async ({ promotionId, userId = null, email = "", bookingId }) => {
-  const promo = memoryPromotions.get(String(promotionId));
-  if (promo) {
-    promo.usedCount += 1;
+export const recordPromotionUsage = async ({ promotionId, userId = null, email = "", bookingId, conn = null }) => {
+  if (getDbDriver() === "memory") {
+    const promo = memoryPromotions.get(String(promotionId));
+    if (promo) {
+      promo.usedCount += 1;
+    }
+    memoryPromoUsages.push({
+      promotionId: String(promotionId),
+      userId: userId ? String(userId) : null,
+      email: String(email || "").trim().toLowerCase(),
+      bookingId: String(bookingId),
+      usedAt: new Date().toISOString(),
+    });
+    return;
   }
-  memoryPromoUsages.push({
-    promotionId: String(promotionId),
-    userId: userId ? String(userId) : null,
-    email: String(email || "").trim().toLowerCase(),
-    bookingId: String(bookingId),
-    usedAt: new Date().toISOString(),
-  });
+  const executor = conn || getPool();
+  await executor.query("UPDATE promotions SET used_count = used_count + 1 WHERE id = ?", [promotionId]);
+  await executor.query(
+    `INSERT INTO promotion_usages (promotion_id, user_id, customer_email, booking_id) VALUES (?, ?, ?, ?)`,
+    [promotionId, userId || null, String(email || "").trim().toLowerCase(), bookingId],
+  );
 };
 
 // SETTINGS (CMS BANNERS & ARTICLES)

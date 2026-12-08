@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app, { logger } from './app.js';
 import { connectDatabase } from './config/database.js';
 import cron from 'node-cron';
-import { expireHeldBookings } from './services/booking.service.js';
+import { expireHeldBookings } from './repositories/booking.repository.js';
 
 const port = Number(process.env.PORT || 5000);
 
