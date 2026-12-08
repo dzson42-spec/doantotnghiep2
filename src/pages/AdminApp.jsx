@@ -32,8 +32,6 @@ import { adminApiRequest as apiRequest, adminLogin as login, adminLogout as logo
 import {
   getStoredMovies,
   saveStoredMovies,
-  getStoredShowtimes,
-  saveStoredShowtimes,
   getStoredBookings,
   saveStoredBookings,
 } from "../data/mockData";
@@ -393,24 +391,21 @@ const AdminApp = () => {
         setMovies(updatedList);
         saveStoredMovies(updatedList);
 
-        // Tự động tạo lịch chiếu mẫu 7 ngày cho phim mới
-        const allSt = getStoredShowtimes();
+        // Tự động tạo lịch chiếu tuần qua API cho phim mới
         const mKey = newMovie.id || newMovie._id;
-        if (!allSt[mKey]) {
-          const today = new Date();
-          const dates = Array.from({ length: 7 }, (_, i) => {
-            const d = new Date(today);
-            d.setDate(today.getDate() + i);
-            return d.toISOString().split("T")[0];
-          });
-          allSt[mKey] = dates.map((date, di) => ({
-            date,
-            times: ["09:30", "13:00", "16:30", "19:45", "22:15"].map((time, ti) => ({
-              time,
-              showtimeId: `M${mKey}-D${di + 1}-T${ti + 1}`,
-            })),
-          }));
-          saveStoredShowtimes(allSt);
+        const tId = theaters[0]?.id || theaters[0]?._id || "th_landmark";
+        const aId = auditoriums[0]?.id || auditoriums[0]?._id || "aud_lm_1";
+        if (mKey) {
+          await apiRequest("/admin/showtimes/weekly", {
+            method: "POST",
+            body: JSON.stringify({
+              movieId: mKey,
+              theaterId: tId,
+              auditoriumId: aId,
+              format: "2D",
+              basePrice: 80000,
+            }),
+          }).catch(() => {});
         }
 
         setMessage("Đã thêm phim mới và tạo lịch chiếu thành công!");
@@ -487,53 +482,20 @@ const AdminApp = () => {
       const [hours, minutes] = showtimeForm.time.split(":").map(Number);
       const start = new Date(showtimeForm.date);
       start.setHours(hours, minutes, 0, 0);
-      const dur = Number(String(showtimeModalMovie.duration).replace(/\D/g, "")) || 120;
-      const end = new Date(start.getTime() + dur * 60000);
 
-      if (showtimeForm.theaterId && showtimeForm.auditoriumId) {
-        try {
-          await apiRequest("/admin/showtimes", {
-            method: "POST",
-            body: JSON.stringify({
-              movie: showtimeModalMovie._id || showtimeModalMovie.id,
-              theater: showtimeForm.theaterId,
-              auditorium: showtimeForm.auditoriumId,
-              startTime: start,
-              endTime: end,
-              format: showtimeForm.format,
-              price: { standard: Number(showtimeForm.price), vip: Number(showtimeForm.price) * 1.5 },
-            }),
-          });
-        } catch {
-          // ignore
-        }
-      }
-
-      const mKey = showtimeModalMovie.id || showtimeModalMovie._id;
-      const allSt = getStoredShowtimes();
-      const movieStList = allSt[mKey] || [];
-      const dateEntry = movieStList.find((d) => d.date === showtimeForm.date);
-      const newTimeItem = {
-        time: showtimeForm.time,
-        showtimeId: `ST_${Date.now()}`,
-        format: showtimeForm.format,
-        price: Number(showtimeForm.price),
-      };
-
-      if (dateEntry) {
-        if (!dateEntry.times.some((t) => t.time === showtimeForm.time)) {
-          dateEntry.times.push(newTimeItem);
-          dateEntry.times.sort((a, b) => a.time.localeCompare(b.time));
-        }
-      } else {
-        movieStList.push({
-          date: showtimeForm.date,
-          times: [newTimeItem],
-        });
-        movieStList.sort((a, b) => a.date.localeCompare(b.date));
-      }
-      allSt[mKey] = movieStList;
-      saveStoredShowtimes(allSt);
+      const theaterId = showtimeForm.theaterId || theaters[0]?.id || theaters[0]?._id;
+      const auditoriumId = showtimeForm.auditoriumId || auditoriums[0]?.id || auditoriums[0]?._id;
+      await apiRequest("/admin/showtimes", {
+        method: "POST",
+        body: JSON.stringify({
+          movieId: showtimeModalMovie._id || showtimeModalMovie.id,
+          theaterId,
+          auditoriumId,
+          startTime: start.toISOString(),
+          format: showtimeForm.format || "2D",
+          basePrice: Number(showtimeForm.price || 80000),
+        }),
+      });
 
       setMessage(`Đã thêm suất chiếu ${showtimeForm.time} ngày ${showtimeForm.date} cho phim "${showtimeModalMovie.title}"`);
       await loadData(true);
@@ -542,54 +504,40 @@ const AdminApp = () => {
     }
   };
 
-  const handleDeleteShowtime = (dateStr, timeStr, stId) => {
+  const handleDeleteShowtime = async (dateStr, timeStr, stId) => {
     if (!showtimeModalMovie) return;
     if (!window.confirm(`Xóa suất chiếu lúc ${timeStr} ngày ${dateStr}?`)) return;
     try {
-      if (stId && !stId.startsWith("M") && !stId.startsWith("ST_")) {
-        apiRequest(`/admin/showtimes/${stId}`, { method: "DELETE" }).catch(() => {});
-      }
-      const mKey = showtimeModalMovie.id || showtimeModalMovie._id;
-      const allSt = getStoredShowtimes();
-      const movieStList = allSt[mKey] || [];
-      const dateEntry = movieStList.find((d) => d.date === dateStr);
-      if (dateEntry) {
-        dateEntry.times = dateEntry.times.filter((t) => t.time !== timeStr && t.showtimeId !== stId);
-        if (dateEntry.times.length === 0) {
-          allSt[mKey] = movieStList.filter((d) => d.date !== dateStr);
-        }
-        saveStoredShowtimes(allSt);
+      if (stId) {
+        await apiRequest(`/admin/showtimes/${stId}`, { method: "DELETE" });
       }
       setMessage(`Đã xóa suất chiếu ${timeStr} ngày ${dateStr}`);
-      loadData(true);
+      await loadData(true);
     } catch (err) {
       setMessage(err.message);
     }
   };
 
-  const handleAutoGenerateWeekly = () => {
+  const handleAutoGenerateWeekly = async () => {
     if (!showtimeModalMovie) return;
-    const mKey = showtimeModalMovie.id || showtimeModalMovie._id;
-    const allSt = getStoredShowtimes();
-    const today = new Date();
-    const times = ["09:00", "11:30", "14:15", "16:45", "19:15", "21:45"];
-    const dates = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(today);
-      d.setDate(today.getDate() + i);
-      return d.toISOString().split("T")[0];
-    });
-
-    allSt[mKey] = dates.map((date, di) => ({
-      date,
-      times: times.map((time, ti) => ({
-        time,
-        showtimeId: `M${mKey}-D${di + 1}-T${ti + 1}`,
-      })),
-    }));
-
-    saveStoredShowtimes(allSt);
-    setMessage(`Đã tạo tự động 42 suất chiếu tuần cho phim "${showtimeModalMovie.title}"`);
-    loadData(true);
+    try {
+      const theaterId = showtimeForm.theaterId || theaters[0]?.id || theaters[0]?._id;
+      const auditoriumId = showtimeForm.auditoriumId || auditoriums[0]?.id || auditoriums[0]?._id;
+      const res = await apiRequest("/admin/showtimes/weekly", {
+        method: "POST",
+        body: JSON.stringify({
+          movieId: showtimeModalMovie.id || showtimeModalMovie._id,
+          theaterId,
+          auditoriumId,
+          format: showtimeForm.format || "2D",
+          basePrice: Number(showtimeForm.price || 80000),
+        }),
+      });
+      setMessage(`Đã tạo tự động ${res?.createdCount ?? 0} suất chiếu tuần cho phim "${showtimeModalMovie.title}"`);
+      await loadData(true);
+    } catch (err) {
+      setMessage(err.message);
+    }
   };
 
   // 2. Booking Status Updates & POS
@@ -1278,7 +1226,7 @@ const AdminApp = () => {
                           cursor: "pointer",
                         }}
                       >
-                        ⚡ Thử vé mẫu #CVCDFC0704 (Đồ án)
+                        ⚡ Điền nhanh mã mẫu #CVCDFC0704
                       </button>
                     </div>
 

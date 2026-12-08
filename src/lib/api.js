@@ -30,7 +30,7 @@ export const apiRequest = async (path, options = {}) => {
       credentials: "include",
     });
   } catch {
-    if (isStrictBackendPath(path)) {
+    if (isStrictBackendPath(path) || (typeof import.meta !== "undefined" && import.meta.env?.PROD)) {
       throw new Error("Không thể kết nối tới máy chủ. Vui lòng thử lại sau.");
     }
     return handleMockApi(path, options);

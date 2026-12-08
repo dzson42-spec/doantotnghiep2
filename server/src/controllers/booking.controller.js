@@ -73,7 +73,26 @@ export const getBooking = async (req, res, next) => {
     if (!booking) {
       return res.status(404).json({ success: false, message: "Không tìm thấy đơn đặt vé" });
     }
-    return res.json({ success: true, data: booking });
+    if (req.user) {
+      const isPrivileged = ["staff", "manager", "admin", "superadmin"].includes(req.user.role);
+      if (!isPrivileged && String(booking.userId || "") !== String(req.user.id)) {
+        return res.status(403).json({ success: false, message: "Bạn không có quyền xem đơn đặt vé này" });
+      }
+      return res.json({ success: true, data: booking });
+    }
+
+    const contact = String(req.query.contact || "").trim();
+    if (!contact) {
+      return res.status(403).json({
+        success: false,
+        message: "Khách vãng lai cần cung cấp email hoặc số điện thoại để xác thực đơn đặt vé",
+      });
+    }
+    const matched = await bookingRepo.findExactBookingByCodeAndContact(booking.bookingCode, contact);
+    if (!matched) {
+      return res.status(403).json({ success: false, message: "Thông tin xác thực đơn đặt vé không khớp" });
+    }
+    return res.json({ success: true, data: matched });
   } catch (error) {
     return next(error);
   }

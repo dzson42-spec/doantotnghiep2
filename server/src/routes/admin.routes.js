@@ -6,12 +6,14 @@ import * as catalogRepo from "../repositories/catalog.repository.js";
 
 const router = Router();
 
-router.use(requireAuth, requireRoles("admin", "superadmin"));
+router.use(requireAuth);
+const allowManagerAndAdmin = requireRoles("manager", "admin", "superadmin");
+const allowAdminOnly = requireRoles("admin", "superadmin");
 
 // ==========================================
 // 1. DASHBOARD & ANALYTICS
 // ==========================================
-router.get("/dashboard/summary", async (req, res, next) => {
+router.get("/dashboard/summary", allowManagerAndAdmin, async (req, res, next) => {
   try {
     const [bookings, usersData, movies, theaters, showtimes] = await Promise.all([
       bookingRepo.listAllBookings(),
@@ -44,7 +46,7 @@ router.get("/dashboard/summary", async (req, res, next) => {
   }
 });
 
-router.get("/reports/revenue", async (req, res, next) => {
+router.get("/reports/revenue", allowManagerAndAdmin, async (req, res, next) => {
   try {
     const bookings = await bookingRepo.listAllBookings();
     const expectedList = bookings.filter((b) => ["pending", "held", "paid", "confirmed", "used"].includes(b.status));
@@ -67,7 +69,7 @@ router.get("/reports/revenue", async (req, res, next) => {
   }
 });
 
-router.get("/reports/top-movies", async (req, res, next) => {
+router.get("/reports/top-movies", allowManagerAndAdmin, async (req, res, next) => {
   try {
     const bookings = await bookingRepo.listAllBookings();
     const map = new Map();
@@ -87,13 +89,15 @@ router.get("/reports/top-movies", async (req, res, next) => {
   }
 });
 
-router.get("/reviews", async (req, res, next) => {
+router.get("/reviews", allowAdminOnly, async (req, res, next) => {
   try {
     return res.json({ success: true, data: [] });
   } catch (error) {
     return next(error);
   }
 });
+
+router.use(allowAdminOnly);
 
 // ==========================================
 // 2. BOOKINGS MANAGEMENT & POS

@@ -26,9 +26,10 @@ cp server/.env.example server/.env
 ```
 Cập nhật thông tin kết nối MySQL 8.0 (hoặc đặt `DB_DRIVER=memory` để chạy chế độ in-memory trong môi trường dev/test) và các khóa bí mật `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `QR_HMAC_SECRET`, `PAYMENT_IPN_SECRET`.
 
-### 2. Khởi tạo CSDL MySQL 8.0 (khi dùng `DB_DRIVER=mysql`)
+### 2. Khởi tạo CSDL MySQL 8.0 & Seed dữ liệu (khi dùng `DB_DRIVER=mysql`)
 ```bash
 mysql -u root -p < server/src/db/schema.sql
+cd server && npm run seed
 ```
 
 ### 3. Khởi động Backend & Frontend

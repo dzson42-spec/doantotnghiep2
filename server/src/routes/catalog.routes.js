@@ -3,6 +3,7 @@ import {
   createMovie,
   createShowtime,
   createTheater,
+  createWeeklyShowtimes,
   deleteMovie,
   deleteShowtime,
   getMovie,
@@ -44,6 +45,7 @@ router.post("/admin/theaters", ...admin, createTheater);
 router.get("/admin/auditoriums", ...admin, listAuditoriums);
 
 router.post("/admin/showtimes", ...admin, createShowtime);
+router.post("/admin/showtimes/weekly", ...admin, createWeeklyShowtimes);
 router.delete("/admin/showtimes/:id", ...admin, deleteShowtime);
 
 export default router;

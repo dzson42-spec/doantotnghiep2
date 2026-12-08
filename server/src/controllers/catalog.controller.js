@@ -99,6 +99,15 @@ export const createShowtime = async (req, res, next) => {
   }
 };
 
+export const createWeeklyShowtimes = async (req, res, next) => {
+  try {
+    const result = await catalogRepo.createWeeklyShowtimes(req.body);
+    return res.status(201).json({ success: true, data: result });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const deleteShowtime = async (req, res, next) => {
   try {
     await catalogRepo.deleteShowtime(req.params.id);
