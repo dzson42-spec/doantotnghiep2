@@ -413,7 +413,7 @@ export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken 
           [showtimeId, sid, token, userId ? String(userId) : null],
         );
       } catch (insertErr) {
-        if (insertErr?.code === "ER_DUP_ENTRY") {
+        if (["ER_DUP_ENTRY", "ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes(insertErr?.code)) {
           const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
           err.statusCode = 409;
           throw err;

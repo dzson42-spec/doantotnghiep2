@@ -226,6 +226,18 @@ export const resetCatalogForTest = () => {
   ensureCatalogSeeded();
 };
 
+export const getSeedCatalogData = () => {
+  ensureCatalogSeeded();
+  return {
+    movies: Array.from(memoryMovies.values()),
+    theaters: Array.from(memoryTheaters.values()),
+    auditoriums: Array.from(memoryAuditoriums.values()),
+    combos: Array.from(memoryCombos.values()),
+    promotions: Array.from(memoryPromotions.values()),
+    showtimes: Array.from(memoryShowtimes.values()).filter((st) => new Date(st.startTime).getTime() > Date.now()),
+  };
+};
+
 const enrichShowtime = (st) => {
   const movie = memoryMovies.get(String(st.movieId));
   const theater = memoryTheaters.get(String(st.theaterId));
