@@ -4,7 +4,26 @@ import * as catalogRepo from "./catalog.repository.js";
 
 const ACTIVE_BOOKING_STATUSES = ["held", "pending", "paid", "confirmed", "used"];
 const HOLD_TTL_MS = 5 * 60 * 1000;
+const ONLINE_PAYMENT_TTL_MS = 15 * 60 * 1000;
+const BOOKING_LOCK_AFTER_SHOWTIME_MS = 4 * 60 * 60 * 1000;
 const QR_SECRET = process.env.QR_HMAC_SECRET || process.env.JWT_ACCESS_SECRET || "cinevite_qr_secret";
+
+const isRetryableLockError = (err) =>
+  ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes(err?.code);
+
+const withDeadlockRetry = async (fn, maxRetries = 3) => {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      attempt += 1;
+      if (!isRetryableLockError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+    }
+  }
+};
 
 const memoryBookings = [];
 const memorySeatLocks = new Map(); // `${showtimeId}:${seatId}` -> { showtimeId, seatId, holdToken, userId, expiresAt }
@@ -190,23 +209,27 @@ export const resetBookingsForTest = () => {
   ensureBookingsSeeded();
 };
 
-export const cleanExpiredSeatLocks = () => {
-  const now = Date.now();
+export const cleanExpiredSeatLocks = (nowMs = Date.now()) => {
   for (const [key, lock] of memorySeatLocks.entries()) {
-    if (lock.expiresAt <= now) {
+    if (lock.expiresAt <= nowMs) {
       memorySeatLocks.delete(key);
     }
   }
 };
 
-export const expireHeldBookings = async () => {
+export const expireHeldBookings = async (now = new Date()) => {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
   if (getDbDriver() === "memory") {
     ensureBookingsSeeded();
-    cleanExpiredSeatLocks();
-    const now = Date.now();
+    cleanExpiredSeatLocks(nowMs);
     let modified = 0;
     for (const b of memoryBookings) {
-      if (b.status === "held" && b.expiresAt && new Date(b.expiresAt).getTime() <= now) {
+      if (
+        ["held", "pending"].includes(b.status) &&
+        b.expiresAt &&
+        new Date(b.expiresAt).getTime() <= nowMs
+      ) {
         b.status = "expired";
         modified += 1;
       }
@@ -214,13 +237,37 @@ export const expireHeldBookings = async () => {
     return modified;
   }
 
-  const pool = getPool();
-  const [res] = await pool.query(
-    `UPDATE bookings SET status = 'expired'
-     WHERE status = 'held' AND expires_at IS NOT NULL AND expires_at <= NOW()`,
-  );
-  await pool.query(`DELETE FROM seat_locks WHERE expires_at <= NOW()`);
-  return res.affectedRows || 0;
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const [expiredRows] = await conn.query(
+      `SELECT id FROM bookings
+       WHERE status IN ('held', 'pending') AND expires_at IS NOT NULL AND expires_at <= ?
+       FOR UPDATE`,
+      [nowDate],
+    );
+    if (expiredRows.length > 0) {
+      const ids = expiredRows.map((r) => r.id);
+      const idPlaceholders = ids.map(() => "?").join(", ");
+      await conn.query(
+        `UPDATE bookings SET status = 'expired' WHERE id IN (${idPlaceholders})`,
+        ids,
+      );
+      const lockTokens = ids.map((id) => `booking:${id}`);
+      await conn.query(
+        `DELETE FROM seat_locks WHERE hold_token IN (${idPlaceholders})`,
+        lockTokens,
+      );
+    }
+    await conn.query(`DELETE FROM seat_locks WHERE expires_at <= ?`, [nowDate]);
+    await conn.commit();
+    return expiredRows.length;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 };
 
 export const computeSeatPrice = (row, basePrice = 80000) => {
@@ -366,76 +413,61 @@ export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken 
     };
   }
 
-  const conn = await getPool().getConnection();
-  try {
-    await conn.beginTransaction();
+  return withDeadlockRetry(async () => {
+    const conn = await getPool().getConnection();
+    try {
+      await conn.beginTransaction();
 
-    await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND hold_token = ?", [showtimeId, token]);
 
-    const placeholders = uniqueSeatIds.map(() => "?").join(", ");
-    const [locks] = await conn.query(
-      `SELECT seat_id, hold_token, expires_at FROM seat_locks
-       WHERE showtime_id = ? AND seat_id IN (${placeholders}) FOR UPDATE`,
-      [showtimeId, ...uniqueSeatIds],
-    );
-    for (const lock of locks) {
-      if (lock.hold_token !== token) {
-        const err = new Error(`Ghế ${lock.seat_id} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
-        err.statusCode = 409;
-        throw err;
-      }
-    }
-
-    const [bookedRows] = await conn.query(
-      `SELECT seat_labels FROM bookings
-       WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used') FOR UPDATE`,
-      [showtimeId],
-    );
-    for (const row of bookedRows) {
-      const labels = parseJsonField(row.seat_labels, []).map((s) => String(s).toUpperCase());
-      const conflict = uniqueSeatIds.find((sid) => labels.includes(sid));
-      if (conflict) {
-        const err = new Error(`Ghế ${conflict} đã được đặt bởi khách hàng khác`);
-        err.statusCode = 409;
-        throw err;
-      }
-    }
-
-    for (const sid of uniqueSeatIds) {
-      try {
-        await conn.query(
-          `INSERT INTO seat_locks (showtime_id, seat_id, hold_token, user_id, expires_at)
-           VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))
-           ON DUPLICATE KEY UPDATE
-             hold_token = VALUES(hold_token),
-             user_id = VALUES(user_id),
-             expires_at = VALUES(expires_at)`,
-          [showtimeId, sid, token, userId ? String(userId) : null],
-        );
-      } catch (insertErr) {
-        if (["ER_DUP_ENTRY", "ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes(insertErr?.code)) {
-          const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
+      const [bookedRows] = await conn.query(
+        `SELECT seat_labels FROM bookings
+         WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used')`,
+        [showtimeId],
+      );
+      for (const row of bookedRows) {
+        const labels = parseJsonField(row.seat_labels, []).map((s) => String(s).toUpperCase());
+        const conflict = uniqueSeatIds.find((sid) => labels.includes(sid));
+        if (conflict) {
+          const err = new Error(`Ghế ${conflict} đã được đặt bởi khách hàng khác`);
           err.statusCode = 409;
           throw err;
         }
-        throw insertErr;
       }
-    }
 
-    await conn.commit();
-    return {
-      holdToken: token,
-      showtimeId: String(showtimeId),
-      seatIds: uniqueSeatIds,
-      expiresAt: new Date(expiresAt).toISOString(),
-      ttlSeconds: Math.floor(HOLD_TTL_MS / 1000),
-    };
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+      for (const sid of uniqueSeatIds) {
+        try {
+          await conn.query(
+            `INSERT INTO seat_locks (showtime_id, seat_id, hold_token, user_id, expires_at)
+             VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+            [showtimeId, sid, token, userId ? String(userId) : null],
+          );
+        } catch (insertErr) {
+          if (insertErr?.code === "ER_DUP_ENTRY") {
+            const err = new Error(`Ghế ${sid} đang được giữ bởi người dùng khác. Vui lòng chọn ghế khác.`);
+            err.statusCode = 409;
+            throw err;
+          }
+          throw insertErr;
+        }
+      }
+
+      await conn.commit();
+      return {
+        holdToken: token,
+        showtimeId: String(showtimeId),
+        seatIds: uniqueSeatIds,
+        expiresAt: new Date(expiresAt).toISOString(),
+        ttlSeconds: Math.floor(HOLD_TTL_MS / 1000),
+      };
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  });
 };
 
 export const createServerPricedBooking = async ({
@@ -550,6 +582,8 @@ export const createServerPricedBooking = async ({
     const bookingCode = `CV${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
     const id = `BK_${crypto.randomUUID().slice(0, 8)}`;
     const qrToken = signQrToken({ bookingCode, showtimeId: showtime.id });
+    const isCash = String(paymentMethod || "").toLowerCase() === "cash";
+    const expiresAt = isCash ? null : new Date(Date.now() + ONLINE_PAYMENT_TTL_MS).toISOString();
 
     const booking = {
       _id: id,
@@ -589,6 +623,7 @@ export const createServerPricedBooking = async ({
       confirmedAt: null,
       usedAt: null,
       cancelledAt: null,
+      expiresAt,
       createdAt: new Date().toISOString(),
     };
 
@@ -610,131 +645,148 @@ export const createServerPricedBooking = async ({
     return booking;
   }
 
-  const conn = await getPool().getConnection();
-  try {
-    await conn.beginTransaction();
+  return withDeadlockRetry(async () => {
+    const conn = await getPool().getConnection();
+    try {
+      await conn.beginTransaction();
 
-    await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
 
-    const placeholders = uniqueSeatIds.map(() => "?").join(", ");
-    const [locks] = await conn.query(
-      `SELECT seat_id, hold_token, expires_at FROM seat_locks
-       WHERE showtime_id = ? AND seat_id IN (${placeholders}) FOR UPDATE`,
-      [showtimeId, ...uniqueSeatIds],
-    );
-    const lockMap = new Map(locks.map((l) => [String(l.seat_id).toUpperCase(), l]));
-    for (const sid of uniqueSeatIds) {
-      const lock = lockMap.get(sid);
-      if (lock && lock.hold_token !== holdToken) {
-        const err = new Error(`Ghế ${sid} đang được giữ bởi phiên giao dịch khác`);
-        err.statusCode = 409;
-        throw err;
+      if (holdToken) {
+        const [ownedLocks] = await conn.query(
+          `SELECT seat_id FROM seat_locks WHERE showtime_id = ? AND hold_token = ?`,
+          [showtimeId, holdToken],
+        );
+        const ownedSet = new Set(ownedLocks.map((l) => String(l.seat_id).toUpperCase()));
+        const missingSid = uniqueSeatIds.find((sid) => !ownedSet.has(sid));
+        if (missingSid) {
+          const err = new Error(`Phiên giữ ghế ${missingSid} đã hết hạn hoặc không tồn tại`);
+          err.statusCode = 409;
+          throw err;
+        }
+        await conn.query(
+          `DELETE FROM seat_locks WHERE showtime_id = ? AND hold_token = ?`,
+          [showtimeId, holdToken],
+        );
       }
-      if (holdToken && !lock) {
-        const err = new Error(`Phiên giữ ghế ${sid} đã hết hạn hoặc không tồn tại`);
-        err.statusCode = 409;
-        throw err;
+
+      const id = `BK_${crypto.randomUUID().slice(0, 8)}`;
+      const bookingLockToken = `booking:${id}`;
+      const lockExpiresAt = new Date(new Date(showtime.startTime).getTime() + BOOKING_LOCK_AFTER_SHOWTIME_MS);
+
+      for (const sid of uniqueSeatIds) {
+        try {
+          await conn.query(
+            `INSERT INTO seat_locks (showtime_id, seat_id, hold_token, user_id, expires_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [showtimeId, sid, bookingLockToken, user?.id ? String(user.id) : null, lockExpiresAt],
+          );
+        } catch (insertErr) {
+          if (insertErr?.code === "ER_DUP_ENTRY") {
+            const err = new Error(`Ghế ${sid} đang được giữ bởi phiên giao dịch khác`);
+            err.statusCode = 409;
+            throw err;
+          }
+          throw insertErr;
+        }
       }
-    }
 
-    const [bookedRows] = await conn.query(
-      `SELECT seat_labels FROM bookings
-       WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used') FOR UPDATE`,
-      [showtimeId],
-    );
-    for (const row of bookedRows) {
-      const labels = parseJsonField(row.seat_labels, []).map((s) => String(s).toUpperCase());
-      const conflict = uniqueSeatIds.find((sid) => labels.includes(sid));
-      if (conflict) {
-        const err = new Error(`Ghế ${conflict} đã có người đặt`);
-        err.statusCode = 409;
-        throw err;
+      const [bookedRows] = await conn.query(
+        `SELECT seat_labels FROM bookings
+         WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used')`,
+        [showtimeId],
+      );
+      for (const row of bookedRows) {
+        const labels = parseJsonField(row.seat_labels, []).map((s) => String(s).toUpperCase());
+        const conflict = uniqueSeatIds.find((sid) => labels.includes(sid));
+        if (conflict) {
+          const err = new Error(`Ghế ${conflict} đã có người đặt`);
+          err.statusCode = 409;
+          throw err;
+        }
       }
+
+      let discount = 0;
+      let appliedPromo = null;
+      if (promoCode && String(promoCode).trim()) {
+        appliedPromo = await catalogRepo.validateAndComputePromotion({
+          code: promoCode,
+          orderAmount: totalAmount,
+          userId: user?.id || null,
+          email: customerEmail,
+          conn,
+        });
+        discount = appliedPromo.discount;
+      }
+
+      const finalAmount = Math.max(0, totalAmount - discount);
+      const bookingCode = `CV${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const qrToken = signQrToken({ bookingCode, showtimeId: showtime.id });
+      const paymentRef = `PAY_${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+      const isCash = String(paymentMethod || "").toLowerCase() === "cash";
+      const bookingExpiresAt = isCash ? null : new Date(Date.now() + ONLINE_PAYMENT_TTL_MS);
+
+      await conn.query(
+        `INSERT INTO bookings (
+          id, booking_code, user_id, showtime_id, movie_title, show_date, show_time,
+          theater_id, theater_name, auditorium_name, format, seat_labels, combos_json,
+          seat_amount, combo_amount, total_amount, discount, final_amount, promo_code,
+          status, payment_method, payment_ref, qr_token, refund_amount, refund_status,
+          customer_name, customer_email, customer_phone, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
+        [
+          id,
+          bookingCode,
+          user?.id || null,
+          showtime.id,
+          showtime.movieTitle,
+          showtime.date,
+          showtime.time,
+          showtime.theaterId,
+          showtime.theaterName,
+          showtime.auditoriumName,
+          showtime.format,
+          JSON.stringify(uniqueSeatIds),
+          JSON.stringify(resolvedCombos),
+          seatAmount,
+          comboAmount,
+          totalAmount,
+          discount,
+          finalAmount,
+          appliedPromo?.code || null,
+          paymentMethod,
+          paymentRef,
+          qrToken,
+          customerName,
+          customerEmail,
+          customerPhone,
+          bookingExpiresAt,
+        ],
+      );
+
+      if (appliedPromo) {
+        await catalogRepo.recordPromotionUsage({
+          promotionId: appliedPromo.promotionId,
+          userId: user?.id || null,
+          email: customerEmail,
+          bookingId: id,
+          conn,
+        });
+      }
+
+      const [inserted] = await conn.query("SELECT * FROM bookings WHERE id = ? LIMIT 1", [id]);
+      await conn.commit();
+
+      const mapped = mapBookingRow(inserted[0]);
+      mapped.seats = seatDetails;
+      return mapped;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
     }
-
-    let discount = 0;
-    let appliedPromo = null;
-    if (promoCode && String(promoCode).trim()) {
-      appliedPromo = await catalogRepo.validateAndComputePromotion({
-        code: promoCode,
-        orderAmount: totalAmount,
-        userId: user?.id || null,
-        email: customerEmail,
-        conn,
-      });
-      discount = appliedPromo.discount;
-    }
-
-    const finalAmount = Math.max(0, totalAmount - discount);
-    const bookingCode = `CV${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-    const id = `BK_${crypto.randomUUID().slice(0, 8)}`;
-    const qrToken = signQrToken({ bookingCode, showtimeId: showtime.id });
-    const paymentRef = `PAY_${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
-
-    await conn.query(
-      `INSERT INTO bookings (
-        id, booking_code, user_id, showtime_id, movie_title, show_date, show_time,
-        theater_id, theater_name, auditorium_name, format, seat_labels, combos_json,
-        seat_amount, combo_amount, total_amount, discount, final_amount, promo_code,
-        status, payment_method, payment_ref, qr_token, refund_amount, refund_status,
-        customer_name, customer_email, customer_phone
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, NULL, ?, ?, ?)`,
-      [
-        id,
-        bookingCode,
-        user?.id || null,
-        showtime.id,
-        showtime.movieTitle,
-        showtime.date,
-        showtime.time,
-        showtime.theaterId,
-        showtime.theaterName,
-        showtime.auditoriumName,
-        showtime.format,
-        JSON.stringify(uniqueSeatIds),
-        JSON.stringify(resolvedCombos),
-        seatAmount,
-        comboAmount,
-        totalAmount,
-        discount,
-        finalAmount,
-        appliedPromo?.code || null,
-        paymentMethod,
-        paymentRef,
-        qrToken,
-        customerName,
-        customerEmail,
-        customerPhone,
-      ],
-    );
-
-    if (appliedPromo) {
-      await catalogRepo.recordPromotionUsage({
-        promotionId: appliedPromo.promotionId,
-        userId: user?.id || null,
-        email: customerEmail,
-        bookingId: id,
-        conn,
-      });
-    }
-
-    await conn.query(
-      `DELETE FROM seat_locks WHERE showtime_id = ? AND seat_id IN (${placeholders})`,
-      [showtimeId, ...uniqueSeatIds],
-    );
-
-    const [inserted] = await conn.query("SELECT * FROM bookings WHERE id = ? LIMIT 1", [id]);
-    await conn.commit();
-
-    const mapped = mapBookingRow(inserted[0]);
-    mapped.seats = seatDetails;
-    return mapped;
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  });
 };
 
 export const markBookingPaidByIpn = async ({ bookingCode, paymentRef, status = "paid" }) => {
@@ -746,6 +798,11 @@ export const markBookingPaidByIpn = async ({ bookingCode, paymentRef, status = "
     if (!booking) {
       const err = new Error("Không tìm thấy đơn đặt vé");
       err.statusCode = 404;
+      throw err;
+    }
+    if (booking.status === "expired") {
+      const err = new Error("Đơn đã hết hạn thanh toán, cần hoàn tiền thủ công");
+      err.statusCode = 409;
       throw err;
     }
     if (status === "paid") {
@@ -772,6 +829,11 @@ export const markBookingPaidByIpn = async ({ bookingCode, paymentRef, status = "
       err.statusCode = 404;
       throw err;
     }
+    if (rows[0].status === "expired") {
+      const err = new Error("Đơn đã hết hạn thanh toán, cần hoàn tiền thủ công");
+      err.statusCode = 409;
+      throw err;
+    }
     const targetId = rows[0].id;
     if (status === "paid") {
       await conn.query(
@@ -783,6 +845,7 @@ export const markBookingPaidByIpn = async ({ bookingCode, paymentRef, status = "
         `UPDATE bookings SET status = 'cancelled', cancelled_at = NOW(), cancel_reason = ? WHERE id = ?`,
         ["Thanh toán thất bại hoặc bị hủy tại cổng thanh toán", targetId],
       );
+      await conn.query(`DELETE FROM seat_locks WHERE hold_token = ?`, [`booking:${targetId}`]);
     }
     const [updated] = await conn.query("SELECT * FROM bookings WHERE id = ? LIMIT 1", [targetId]);
     await conn.commit();
@@ -926,6 +989,11 @@ export const cancelBookingWithRefund = async (bookingIdOrCode, user = null, reas
       err.statusCode = 404;
       throw err;
     }
+    if (booking.status === "expired") {
+      const err = new Error("Đơn đã hết hạn thanh toán, cần hoàn tiền thủ công");
+      err.statusCode = 409;
+      throw err;
+    }
 
     if (
       user &&
@@ -1037,6 +1105,7 @@ export const cancelBookingWithRefund = async (bookingIdOrCode, user = null, reas
        WHERE id = ?`,
       [refundAmount, refundStatus, reason || "Khách hàng yêu cầu hủy vé", booking.id],
     );
+    await conn.query(`DELETE FROM seat_locks WHERE hold_token = ?`, [`booking:${booking.id}`]);
     const [updated] = await conn.query("SELECT * FROM bookings WHERE id = ? LIMIT 1", [booking.id]);
     await conn.commit();
     return mapBookingRow(updated[0]);

@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { getStoredMovies } from '../data/mockData';
-import { fetchShowtimeSeats, holdShowtimeSeats } from '../lib/api';
+import { fetchMovieById, fetchShowtimeSeats, holdShowtimeSeats } from '../lib/api';
 import { Armchair, Info } from 'lucide-react';
 import ImgWithFallback from '../components/ImgWithFallback';
 import './SeatSelection.css';
@@ -16,15 +15,33 @@ const SeatSelection = () => {
   const showtimeId = searchParams.get('showtimeId');
   const theaterNameParam = searchParams.get('theaterName') || '';
   const formatParam = searchParams.get('format') || '';
-  const moviesList = getStoredMovies();
-  const movie = moviesList.find(m => String(m.id || m._id) === String(id));
 
+  const [movie, setMovie] = useState(null);
+  const [movieLoading, setMovieLoading] = useState(true);
   const [seats, setSeats] = useState([]);
   const [showtimeInfo, setShowtimeInfo] = useState(null);
   const [selectedSeats, setSelectedSeats] = useState([]);
   const [holdError, setHoldError] = useState('');
   const [isHolding, setIsHolding] = useState(false);
   const [timeLeft, setTimeLeft] = useState(300); // 5 minutes (5 * 60)
+
+  useEffect(() => {
+    let cancelled = false;
+    setMovieLoading(true);
+    fetchMovieById(id)
+      .then((data) => {
+        if (!cancelled) setMovie(data || null);
+      })
+      .catch(() => {
+        if (!cancelled) setMovie(null);
+      })
+      .finally(() => {
+        if (!cancelled) setMovieLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   const loadSeatMap = useCallback(() => {
     if (!showtimeId) return;
@@ -53,6 +70,10 @@ const SeatSelection = () => {
     }, 1000);
     return () => clearInterval(timer);
   }, [timeLeft, navigate, id]);
+
+  if (movieLoading) {
+    return <div className="container" style={{ marginTop: '100px' }}>Đang tải thông tin phim...</div>;
+  }
 
   if (!movie || !date || !time || !showtimeId) {
     return <div className="container" style={{ marginTop: '100px' }}>Dữ liệu không hợp lệ. Vui lòng quay lại.</div>;
