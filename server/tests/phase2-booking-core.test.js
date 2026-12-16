@@ -7,7 +7,7 @@ process.env.DB_DRIVER = "memory";
 const { default: app } = await import("../src/app.js");
 const { resetMemoryUsersForTest } = await import("../src/repositories/user.repository.js");
 const { resetCatalogForTest } = await import("../src/repositories/catalog.repository.js");
-const { resetBookingsForTest } = await import("../src/repositories/booking.repository.js");
+const { resetBookingsForTest, expireHeldBookings } = await import("../src/repositories/booking.repository.js");
 
 let server;
 let baseUrl;
@@ -221,5 +221,103 @@ describe("Phase 2: Booking Core, Seat Lock, Pricing, Promos, Sandbox IPN & QR Ch
     const cancelled = (await cancelRes.json()).data;
     assert.equal(cancelled.status, "cancelled");
     assert.ok(cancelled.refundAmount > 0);
+  });
+
+  it("expires online pending bookings after 15 minutes, releases seats, and rejects late IPN with 409", async () => {
+    const holdRes = await fetch(`${baseUrl}/api/bookings/hold-seats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({ showtimeId: "st_future_1", seatIds: ["A9"] }),
+    });
+    assert.equal(holdRes.status, 201);
+    const { holdToken } = (await holdRes.json()).data;
+
+    const createRes = await fetch(`${baseUrl}/api/bookings/client-complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({
+        showtimeId: "st_future_1",
+        seatIds: ["A9"],
+        holdToken,
+        paymentMethod: "momo",
+        customer: { name: "Khách Hàng Demo", email: "khachhang@cinevite.demo", phone: "0900000000" },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).data;
+    assert.equal(created.status, "pending");
+    assert.ok(created.expiresAt, "Online booking must have expiresAt");
+
+    // User initiates sandbox payment before expiry
+    const payCreate = await fetch(`${baseUrl}/api/payments/sandbox/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bookingCode: created.bookingCode, provider: "momo" }),
+    });
+    assert.equal(payCreate.status, 200);
+    const sandbox = (await payCreate.json()).data;
+
+    // Before expiry: should not be marked expired
+    const notYetCount = await expireHeldBookings(new Date(Date.now() + 5 * 60 * 1000));
+    assert.equal(notYetCount, 0);
+
+    // After 16 minutes: should expire and release seat A9
+    const expiredCount = await expireHeldBookings(new Date(Date.now() + 16 * 60 * 1000));
+    assert.ok(expiredCount >= 1);
+
+    const seatMapRes = await fetch(`${baseUrl}/api/bookings/showtimes/st_future_1/seats`);
+    assert.equal(seatMapRes.status, 200);
+    const seats = (await seatMapRes.json()).data.seats;
+    const seatA9 = seats.find((s) => s.id === "A9");
+    assert.equal(seatA9?.status, "available");
+
+    // Late IPN on expired booking must be rejected with 409
+    const lateIpn = await fetch(`${baseUrl}/api/payments/sandbox/ipn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bookingCode: sandbox.bookingCode,
+        paymentRef: sandbox.paymentRef,
+        provider: "momo",
+        resultCode: 0,
+        signature: sandbox.signature,
+      }),
+    });
+    assert.equal(lateIpn.status, 409);
+  });
+
+  it("does not expire cash bookings", async () => {
+    const holdRes = await fetch(`${baseUrl}/api/bookings/hold-seats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({ showtimeId: "st_future_1", seatIds: ["A8"] }),
+    });
+    assert.equal(holdRes.status, 201);
+    const { holdToken } = (await holdRes.json()).data;
+
+    const createRes = await fetch(`${baseUrl}/api/bookings/client-complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({
+        showtimeId: "st_future_1",
+        seatIds: ["A8"],
+        holdToken,
+        paymentMethod: "cash",
+        customer: { name: "Khách Hàng Demo", email: "khachhang@cinevite.demo", phone: "0900000000" },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).data;
+    assert.equal(created.status, "pending");
+    assert.equal(created.expiresAt, null);
+
+    await expireHeldBookings(new Date(Date.now() + 60 * 60 * 1000));
+
+    const lookupRes = await fetch(
+      `${baseUrl}/api/bookings/lookup?code=${encodeURIComponent(created.bookingCode)}&contact=${encodeURIComponent("khachhang@cinevite.demo")}`,
+    );
+    assert.equal(lookupRes.status, 200);
+    const fetched = (await lookupRes.json()).data;
+    assert.equal(fetched.status, "pending");
   });
 });

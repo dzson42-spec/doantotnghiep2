@@ -107,4 +107,56 @@ describe("MySQL Integration & Concurrency Tests", { skip: !hasMysql && "MYSQL_HO
     });
     assert.equal(checkedIn.status, "used");
   });
+
+  it("expires online pending bookings after 15 minutes, releases seat_locks, and rejects late IPN with 409", async () => {
+    const hold = await bookingRepo.holdSeats({ showtimeId: createdShowtimeId, seatIds: ["E5"] });
+    const created = await bookingRepo.createServerPricedBooking({
+      showtimeId: createdShowtimeId,
+      seatIds: ["E5"],
+      holdToken: hold.holdToken,
+      paymentMethod: "momo",
+      customer: { name: "Expire Test", email: "expire@test.local", phone: "0911223355" },
+    });
+    assert.ok(created.expiresAt);
+
+    const expired = await bookingRepo.expireHeldBookings(new Date(Date.now() + 16 * 60 * 1000));
+    assert.ok(expired >= 1);
+
+    const map = await bookingRepo.getSeatMapForShowtime(createdShowtimeId);
+    const e5 = map.seats.find((s) => s.id === "E5");
+    assert.equal(e5?.status, "available");
+
+    await assert.rejects(
+      () =>
+        bookingRepo.markBookingPaidByIpn({
+          bookingCode: created.bookingCode,
+          paymentRef: created.paymentRef,
+          status: "paid",
+        }),
+      (err) => err?.statusCode === 409,
+    );
+  });
+
+  it("does not expire cash bookings and releases seat_locks on cancellation", async () => {
+    const hold = await bookingRepo.holdSeats({ showtimeId: createdShowtimeId, seatIds: ["F5"] });
+    const cashBooking = await bookingRepo.createServerPricedBooking({
+      showtimeId: createdShowtimeId,
+      seatIds: ["F5"],
+      holdToken: hold.holdToken,
+      paymentMethod: "cash",
+      customer: { name: "Cash Test", email: "cash@test.local", phone: "0911223366" },
+    });
+    assert.equal(cashBooking.expiresAt, null);
+
+    await bookingRepo.expireHeldBookings(new Date(Date.now() + 60 * 60 * 1000));
+    const stillPending = await bookingRepo.findBookingByIdOrCode(cashBooking.id);
+    assert.equal(stillPending.status, "pending");
+
+    const cancelled = await bookingRepo.cancelBookingWithRefund(cashBooking.id, null, "Test cancel");
+    assert.equal(cancelled.status, "cancelled");
+
+    const map = await bookingRepo.getSeatMapForShowtime(createdShowtimeId);
+    const f5 = map.seats.find((s) => s.id === "F5");
+    assert.equal(f5?.status, "available");
+  });
 });
