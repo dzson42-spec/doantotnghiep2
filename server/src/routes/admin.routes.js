@@ -3,6 +3,7 @@ import { requireAuth, requireRoles } from "../middleware/auth.middleware.js";
 import * as userRepo from "../repositories/user.repository.js";
 import * as bookingRepo from "../repositories/booking.repository.js";
 import * as catalogRepo from "../repositories/catalog.repository.js";
+import * as chatbotController from "../controllers/chatbot.controller.js";
 
 const router = Router();
 
@@ -335,5 +336,25 @@ router.get("/audit-logs", async (req, res, next) => {
     return next(error);
   }
 });
+
+// ==========================================
+// 7. CHATBOT AI MANAGEMENT (ADMIN ONLY)
+// ==========================================
+router.get("/chatbot/answers", chatbotController.adminListAnswers);
+router.post("/chatbot/answers", chatbotController.adminCreateAnswer);
+router.put("/chatbot/answers/:id", chatbotController.adminUpdateAnswer);
+router.patch("/chatbot/answers/:id", chatbotController.adminUpdateAnswer);
+router.delete("/chatbot/answers/:id", chatbotController.adminDeleteAnswer);
+
+router.get("/chatbot/conversations", chatbotController.adminListConversations);
+router.get("/chatbot/conversations/:id", chatbotController.adminGetConversation);
+router.post("/chatbot/conversations/:id/promote", chatbotController.adminPromoteConversation);
+router.patch(
+  "/chatbot/conversations/:id/messages/:messageId/flag",
+  chatbotController.adminFlagMessageUnanswered,
+);
+
+router.get("/chatbot/settings", chatbotController.adminGetSettings);
+router.patch("/chatbot/settings", chatbotController.adminUpdateSettings);
 
 export default router;

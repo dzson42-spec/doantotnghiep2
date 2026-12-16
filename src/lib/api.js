@@ -245,3 +245,11 @@ export const adminLogin = async (identifier, password) => {
 export const adminLogout = async () => {
   await logout();
 };
+
+export const fetchChatConfig = async () => apiRequest("/chat/config");
+
+export const sendChatMessage = async ({ sessionId, message }) =>
+  apiRequest("/chat/messages", {
+    method: "POST",
+    body: JSON.stringify({ sessionId, message }),
+  });

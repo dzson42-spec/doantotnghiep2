@@ -180,3 +180,48 @@ CREATE TABLE IF NOT EXISTS settings (
   description VARCHAR(255) NULL,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS chatbot_answers (
+  id VARCHAR(64) PRIMARY KEY,
+  question VARCHAR(500) NOT NULL,
+  keywords_json JSON NOT NULL,
+  answer TEXT NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  priority INT NOT NULL DEFAULT 0,
+  updated_by VARCHAR(64) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_chatbot_answers_active_priority (is_active, priority)
+);
+
+CREATE TABLE IF NOT EXISTS chatbot_conversations (
+  id VARCHAR(64) PRIMARY KEY,
+  session_id VARCHAR(128) NOT NULL UNIQUE,
+  user_id VARCHAR(64) NULL,
+  message_count INT NOT NULL DEFAULT 0,
+  last_source VARCHAR(32) NULL,
+  has_unanswered TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_chatbot_conv_updated (updated_at)
+);
+
+CREATE TABLE IF NOT EXISTS chatbot_messages (
+  id VARCHAR(64) PRIMARY KEY,
+  conversation_id VARCHAR(64) NOT NULL,
+  role ENUM('user', 'assistant', 'staff') NOT NULL,
+  content TEXT NOT NULL,
+  source ENUM('user', 'answer', 'ai', 'error', 'system', 'staff') NOT NULL DEFAULT 'user',
+  matched_answer_id VARCHAR(64) NULL,
+  is_unanswered TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_chatbot_msg_conv (conversation_id, created_at),
+  INDEX idx_chatbot_msg_source (source),
+  CONSTRAINT fk_chatbot_msg_conv FOREIGN KEY (conversation_id) REFERENCES chatbot_conversations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chatbot_settings (
+  setting_key VARCHAR(100) PRIMARY KEY,
+  setting_value JSON NOT NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);

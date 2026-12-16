@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   ArrowLeft,
   BarChart3,
+  Bot,
   Calendar,
   CalendarDays,
   Film,
@@ -36,6 +37,7 @@ import {
   saveStoredBookings,
 } from "../data/mockData";
 import "./AdminApp.css";
+import AdminChatbotPanel from "../components/AdminChatbotPanel";
 
 const emptyMovie = {
   title: "",
@@ -896,6 +898,7 @@ const AdminApp = () => {
     ["reviews", Star, "Đánh giá & Bình luận"],
     ["users", Users, "Người dùng & Phân quyền"],
     ["cms", Layers, "Nội dung & Banner"],
+    ["chatbot", Bot, "Trợ lý AI"],
     ["settings", Settings, "Cấu hình & Nhật ký"],
   ];
 
@@ -2431,6 +2434,8 @@ const AdminApp = () => {
             </div>
           </section>
         )}
+        {section === "chatbot" && <AdminChatbotPanel onMessage={setMessage} />}
+
       </main>
     </div>
   );

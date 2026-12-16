@@ -27,8 +27,29 @@
   --transition-fast: 0.15s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-normal: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-smooth: 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Chatbot theme tokens: "điện ảnh về đêm" (dark slate + warm gold) */
+  --cb-bg: 222 39% 10%;
+  --cb-surface: 221 34% 14%;
+  --cb-elevated: 220 30% 19%;
+  --cb-border: 220 24% 25%;
+  --cb-text: 42 28% 95%;
+  --cb-text-muted: 218 18% 68%;
+  --cb-gold: 40 91% 58%;
+  --cb-gold-hover: 38 92% 50%;
+  --cb-gold-ink: 222 47% 9%;
+  --cb-success: 152 60% 48%;
+  --cb-danger: 354 84% 62%;
+  --cb-warning: 38 92% 58%;
+  --cb-overlay: 222 47% 4% / 0.55;
+  --cb-radius-panel: 22px;
+  --cb-radius-bubble: 16px;
+  --cb-shadow: 0 22px 54px hsl(222 50% 4% / 0.52), 0 4px 16px hsl(222 50% 4% / 0.28);
+  --cb-shadow-fab: 0 12px 30px hsl(222 50% 4% / 0.42), 0 0 0 1px hsl(40 91% 58% / 0.28);
+  --cb-font-body: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --cb-font-display: 'Lora', Georgia, serif;
   
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   line-height: 1.5;
   font-weight: 400;
 
@@ -113,7 +134,7 @@ a:hover {
 }
 
 h1, h2, h3, h4, h5, h6 {
-  font-family: 'Space Grotesk', 'Inter', sans-serif;
+  font-family: 'Be Vietnam Pro', system-ui, sans-serif;
   color: hsl(var(--color-text-primary));
   margin-bottom: 0.5rem;
   letter-spacing: -0.01em;
