@@ -1,29 +1,36 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Star, Clock, Ticket } from 'lucide-react';
-import { getStoredMovies, initialMovies, extractYoutubeId, isVietnameseMovie } from '../data/mockData';
+import { extractYoutubeId, isVietnameseMovie } from '../data/mockData';
+import { fetchMovies } from '../lib/api';
 import MovieCard from '../components/MovieCard';
 import ImgWithFallback from '../components/ImgWithFallback';
 import TrailerModal from '../components/TrailerModal';
 import './Home.css';
 
 const Home = () => {
-  const [moviesList, setMoviesList] = useState(getStoredMovies);
+  const [moviesList, setMoviesList] = useState([]);
 
   useEffect(() => {
-    const handleMovies = () => setMoviesList(getStoredMovies());
-    window.addEventListener("moviesChange", handleMovies);
-    const handleStorage = (e) => {
-      if (!e.key || e.key === "cinevite_movies") handleMovies();
+    let active = true;
+    const loadMovies = () => {
+      fetchMovies()
+        .then((list) => {
+          if (active && Array.isArray(list)) setMoviesList(list);
+        })
+        .catch(() => {
+          if (active) setMoviesList([]);
+        });
     };
-    window.addEventListener("storage", handleStorage);
+    loadMovies();
+    window.addEventListener("moviesChange", loadMovies);
     return () => {
-      window.removeEventListener("moviesChange", handleMovies);
-      window.removeEventListener("storage", handleStorage);
+      active = false;
+      window.removeEventListener("moviesChange", loadMovies);
     };
   }, []);
 
-  const safeMovies = Array.isArray(moviesList) && moviesList.length > 0 ? moviesList : initialMovies;
+  const safeMovies = Array.isArray(moviesList) ? moviesList : [];
   const showingMovies = safeMovies.filter(m => m?.status === 'showing');
   const upcomingMovies = safeMovies.filter(m => m?.status === 'upcoming');
   const vietnameseMovies = safeMovies.filter(isVietnameseMovie);

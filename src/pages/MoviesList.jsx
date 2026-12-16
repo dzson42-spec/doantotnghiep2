@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
-import { getStoredMovies, initialMovies, isVietnameseMovie } from "../data/mockData";
+import { isVietnameseMovie } from "../data/mockData";
+import { fetchMovies } from "../lib/api";
 import MovieCard from "../components/MovieCard";
 import "./MoviesList.css";
 
@@ -15,7 +16,7 @@ const MoviesList = () => {
   const countryFilter =
     urlCountry === "vietnam" || urlCountry === "international" ? urlCountry : "all";
   const [genreFilter, setGenreFilter] = useState("all");
-  const [moviesList, setMoviesList] = useState(getStoredMovies);
+  const [moviesList, setMoviesList] = useState([]);
 
   const handleStatusChange = (nextStatus) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -32,19 +33,25 @@ const MoviesList = () => {
   };
 
   useEffect(() => {
-    const handleMovies = () => setMoviesList(getStoredMovies());
-    window.addEventListener("moviesChange", handleMovies);
-    const handleStorage = (e) => {
-      if (!e.key || e.key === "cinevite_movies") handleMovies();
+    let active = true;
+    const loadMovies = () => {
+      fetchMovies()
+        .then((list) => {
+          if (active && Array.isArray(list)) setMoviesList(list);
+        })
+        .catch(() => {
+          if (active) setMoviesList([]);
+        });
     };
-    window.addEventListener("storage", handleStorage);
+    loadMovies();
+    window.addEventListener("moviesChange", loadMovies);
     return () => {
-      window.removeEventListener("moviesChange", handleMovies);
-      window.removeEventListener("storage", handleStorage);
+      active = false;
+      window.removeEventListener("moviesChange", loadMovies);
     };
   }, []);
 
-  const safeMovies = Array.isArray(moviesList) && moviesList.length > 0 ? moviesList : initialMovies;
+  const safeMovies = Array.isArray(moviesList) ? moviesList : [];
 
   const genres = [
     ...new Set(

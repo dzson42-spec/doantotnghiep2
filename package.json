@@ -6,7 +6,8 @@
   "scripts": {
     "start": "npm run dev",
     "predev": "node scripts/clean-port.js",
-    "dev": "vite",
+    "dev": "node scripts/dev-all.js",
+    "dev:client": "vite",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"

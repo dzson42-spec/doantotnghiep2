@@ -592,8 +592,6 @@ export const createServerPricedBooking = async ({
       createdAt: new Date().toISOString(),
     };
 
-    memoryBookings.unshift(booking);
-
     if (appliedPromo) {
       await catalogRepo.recordPromotionUsage({
         promotionId: appliedPromo.promotionId,
@@ -602,6 +600,8 @@ export const createServerPricedBooking = async ({
         bookingId: booking.id,
       });
     }
+
+    memoryBookings.unshift(booking);
 
     for (const sid of uniqueSeatIds) {
       memorySeatLocks.delete(`${showtimeId}:${sid}`);

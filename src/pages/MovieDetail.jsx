@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
-import { getStoredMovies, extractYoutubeId } from '../data/mockData';
-import { fetchFutureShowtimes } from '../lib/api';
+import { extractYoutubeId } from '../data/mockData';
+import { fetchFutureShowtimes, fetchMovieById } from '../lib/api';
 import { Play, Clock, Star, Calendar, Ticket, Home as HomeIcon, Film, MapPin } from 'lucide-react';
 import ImgWithFallback from '../components/ImgWithFallback';
 import TrailerModal from '../components/TrailerModal';
@@ -27,31 +27,43 @@ const MovieDetail = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const bookingRef = useRef(null);
-  const [moviesList, setMoviesList] = useState(getStoredMovies);
+  const [movie, setMovie] = useState(null);
   const [serverShowtimes, setServerShowtimes] = useState([]);
   const [activeTab, setActiveTab] = useState('detail');
 
   useEffect(() => {
-    const handleMovies = () => setMoviesList(getStoredMovies());
-    window.addEventListener("moviesChange", handleMovies);
+    let active = true;
+    const loadMovie = () => {
+      fetchMovieById(id)
+        .then((data) => {
+          if (active) setMovie(data || null);
+        })
+        .catch(() => {
+          if (active) setMovie(null);
+        });
+    };
     const loadShowtimes = () => {
       fetchFutureShowtimes(id)
         .then((list) => {
-          if (Array.isArray(list)) {
+          if (active && Array.isArray(list)) {
             setServerShowtimes(list);
           }
         })
-        .catch(() => setServerShowtimes([]));
+        .catch(() => {
+          if (active) setServerShowtimes([]);
+        });
     };
+    loadMovie();
     loadShowtimes();
+    window.addEventListener("moviesChange", loadMovie);
     window.addEventListener("showtimesChange", loadShowtimes);
     return () => {
-      window.removeEventListener("moviesChange", handleMovies);
+      active = false;
+      window.removeEventListener("moviesChange", loadMovie);
       window.removeEventListener("showtimesChange", loadShowtimes);
     };
   }, [id]);
 
-  const movie = moviesList.find(m => String(m.id || m._id) === String(id));
   const futureShowtimes = useMemo(() => {
     const now = Date.now();
     return serverShowtimes.filter((st) => new Date(st.startTime).getTime() > now);

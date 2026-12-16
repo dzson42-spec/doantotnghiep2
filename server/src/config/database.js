@@ -29,6 +29,7 @@ export const connectDatabase = async () => {
         database: process.env.MYSQL_DATABASE || "cinevite",
         waitForConnections: true,
         connectionLimit: 10,
+        allowPublicKeyRetrieval: process.env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL !== "false",
       };
 
   pool = mysql.createPool(config);

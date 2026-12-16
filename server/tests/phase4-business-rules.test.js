@@ -193,4 +193,60 @@ describe("Phase 4: Ownership, RBAC (Manager/Staff), Weekly Showtimes & Conflict 
     });
     assert.equal(delRes.status, 409);
   });
+
+  it("enforces promotion usageLimit under concurrent bookings without exceeding limit", async () => {
+    const promoRes = await fetch(`${baseUrl}/api/admin/promotions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      body: JSON.stringify({
+        code: "ONCEONLY",
+        name: "1 lượt duy nhất",
+        type: "fixed",
+        value: 10000,
+        minOrderAmount: 50000,
+        usageLimit: 1,
+        perUserLimit: 5,
+      }),
+    });
+    assert.equal(promoRes.status, 201);
+
+    const holdA = await (await fetch(`${baseUrl}/api/bookings/hold-seats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: customerCookie },
+      body: JSON.stringify({ showtimeId: "st_future_1", seatIds: ["E1"] }),
+    })).json();
+    const holdB = await (await fetch(`${baseUrl}/api/bookings/hold-seats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: otherUserCookie },
+      body: JSON.stringify({ showtimeId: "st_future_1", seatIds: ["E2"] }),
+    })).json();
+
+    const [r1, r2] = await Promise.all([
+      fetch(`${baseUrl}/api/bookings/client-complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: customerCookie },
+        body: JSON.stringify({
+          showtimeId: "st_future_1",
+          seatIds: ["E1"],
+          holdToken: holdA.data.holdToken,
+          promoCode: "ONCEONLY",
+          customer: { name: "A", email: "khachhang@cinevite.demo", phone: "0900000000" },
+        }),
+      }),
+      fetch(`${baseUrl}/api/bookings/client-complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: otherUserCookie },
+        body: JSON.stringify({
+          showtimeId: "st_future_1",
+          seatIds: ["E2"],
+          holdToken: holdB.data.holdToken,
+          promoCode: "ONCEONLY",
+          customer: { name: "B", email: "other@cinevite.demo", phone: "0988888888" },
+        }),
+      }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    assert.deepEqual(statuses, [201, 400]);
+  });
 });

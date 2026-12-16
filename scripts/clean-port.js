@@ -7,6 +7,7 @@ function cleanPort(port = 5173) {
       const lines = output.trim().split('\n');
       const killed = new Set();
       for (const line of lines) {
+        if (!line.includes('LISTENING')) continue;
         const parts = line.trim().split(/\s+/);
         const pid = parts[parts.length - 1];
         if (pid && pid !== '0' && pid !== String(process.pid) && !killed.has(pid)) {
@@ -25,4 +26,5 @@ function cleanPort(port = 5173) {
   }
 }
 
+cleanPort(5000);
 cleanPort(5173);

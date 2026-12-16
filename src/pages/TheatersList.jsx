@@ -1,21 +1,29 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MapPin, Phone } from 'lucide-react';
-import { getStoredTheaters } from '../data/mockData';
+import { fetchTheaters } from '../lib/api';
 import './TheatersList.css';
 
 const TheatersList = () => {
   const navigate = useNavigate();
-  const [theaters, setTheaters] = useState(getStoredTheaters);
+  const [theaters, setTheaters] = useState([]);
 
   useEffect(() => {
-    const syncTheaters = () => setTheaters(getStoredTheaters());
-    window.addEventListener("theatersChange", syncTheaters);
-    window.addEventListener("storage", (e) => {
-      if (!e.key || e.key === "cinevite_theaters") syncTheaters();
-    });
+    let active = true;
+    const loadTheaters = () => {
+      fetchTheaters()
+        .then((list) => {
+          if (active && Array.isArray(list)) setTheaters(list);
+        })
+        .catch(() => {
+          if (active) setTheaters([]);
+        });
+    };
+    loadTheaters();
+    window.addEventListener("theatersChange", loadTheaters);
     return () => {
-      window.removeEventListener("theatersChange", syncTheaters);
+      active = false;
+      window.removeEventListener("theatersChange", loadTheaters);
     };
   }, []);
 

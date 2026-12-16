@@ -147,6 +147,13 @@ export const logout = async () => {
   window.dispatchEvent(new Event("authChange"));
 };
 
+export const fetchMovies = async () => {
+  const data = await apiRequest("/movies");
+  return Array.isArray(data) ? data : data?.items || [];
+};
+
+export const fetchMovieById = async (id) => apiRequest(`/movies/${encodeURIComponent(id)}`);
+
 export const fetchTheaters = async () => apiRequest("/theaters");
 
 export const fetchFutureShowtimes = async (movieId) => {

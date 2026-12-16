@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { getDbDriver, getPool } from "../config/database.js";
+import { extraSeedMovies } from "../db/seedMovies50.js";
 
 const memoryMovies = new Map();
 const memoryTheaters = new Map();
@@ -33,8 +34,8 @@ export const ensureCatalogSeeded = () => {
       synopsis: "Bộ phim xoay quanh cuộc đời của Mai, một người phụ nữ mang nhiều tổn thương quá khứ tìm lại hạnh phúc.",
       ageRating: "T18",
       language: "Tiếng Việt",
-      poster: "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=500&q=80",
-      backdrop: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1200&q=80",
+      poster: "https://upload.wikimedia.org/wikipedia/vi/3/36/Mai_2024_poster.jpg",
+      backdrop: "https://image.tmdb.org/t/p/original/m1MwwG60sI0j0q7sDUDX4Vb1Y2e.jpg",
       trailerUrl: "https://www.youtube.com/watch?v=EX6clvId19s",
       cast: "Phương Anh Đào, Tuấn Trần, Trấn Thành",
       isActive: true,
@@ -49,8 +50,8 @@ export const ensureCatalogSeeded = () => {
       synopsis: "Paul Atreides hợp nhất cùng Chani và người Fremen trong cuộc chiến báo thù những kẻ hủy diệt gia tộc.",
       ageRating: "T13",
       language: "Phụ đề Tiếng Việt",
-      poster: "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=500&q=80",
-      backdrop: "https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=1200&q=80",
+      poster: "https://upload.wikimedia.org/wikipedia/en/5/52/Dune_Part_Two_poster.jpeg",
+      backdrop: "https://image.tmdb.org/t/p/original/8rpDcsfLJypbO6vtec01z8aH6zE.jpg",
       trailerUrl: "https://www.youtube.com/watch?v=Way9Dexny3w",
       cast: "Timothée Chalamet, Zendaya, Rebecca Ferguson",
       isActive: true,
@@ -65,12 +66,13 @@ export const ensureCatalogSeeded = () => {
       synopsis: "Hai titan huyền thoại hợp sức đối đầu với mối đe dọa ẩn sâu trong lòng Trái Đất.",
       ageRating: "T13",
       language: "Phụ đề Tiếng Việt",
-      poster: "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=500&q=80",
-      backdrop: "https://images.unsplash.com/photo-1478720568477-152d9b164e26?w=1200&q=80",
+      poster: "https://upload.wikimedia.org/wikipedia/en/b/be/Godzilla_x_kong_the_new_empire_poster.jpg",
+      backdrop: "https://image.tmdb.org/t/p/original/xOMo8BRqQkGG0jZzH1N57fA9hE.jpg",
       trailerUrl: "https://www.youtube.com/watch?v=lV1OOlGwExM",
       cast: "Rebecca Hall, Brian Tyree Henry, Dan Stevens",
       isActive: true,
     },
+    ...extraSeedMovies,
   ];
   movies.forEach((m) => memoryMovies.set(m.id, m));
 
@@ -720,6 +722,20 @@ export const updateCombo = async (id, data) => {
     memoryCombos.set(String(id), updated);
     return updated;
   }
+  const existing = await getComboById(id);
+  if (!existing) return null;
+  const nextName = data.name ?? existing.name;
+  const nextDescription = data.description ?? existing.description;
+  const nextPrice = Number(data.price ?? existing.price);
+  const nextOriginalPrice = Number(data.originalPrice ?? existing.originalPrice ?? nextPrice);
+  const nextImage = data.image ?? existing.image;
+  const nextIsActive = data.isActive !== undefined ? (data.isActive ? 1 : 0) : (existing.isActive ? 1 : 0);
+  await getPool().query(
+    `UPDATE combos
+     SET name = ?, description = ?, price = ?, original_price = ?, image = ?, is_active = ?
+     WHERE id = ?`,
+    [nextName, nextDescription, nextPrice, nextOriginalPrice, nextImage, nextIsActive, id],
+  );
   return getComboById(id);
 };
 
@@ -881,6 +897,11 @@ export const recordPromotionUsage = async ({ promotionId, userId = null, email =
   if (getDbDriver() === "memory") {
     const promo = memoryPromotions.get(String(promotionId));
     if (promo) {
+      if (promo.usedCount >= promo.usageLimit) {
+        const err = new Error("Mã giảm giá đã hết lượt sử dụng");
+        err.statusCode = 400;
+        throw err;
+      }
       promo.usedCount += 1;
     }
     memoryPromoUsages.push({
@@ -893,7 +914,15 @@ export const recordPromotionUsage = async ({ promotionId, userId = null, email =
     return;
   }
   const executor = conn || getPool();
-  await executor.query("UPDATE promotions SET used_count = used_count + 1 WHERE id = ?", [promotionId]);
+  const [updateRes] = await executor.query(
+    "UPDATE promotions SET used_count = used_count + 1 WHERE id = ? AND used_count < usage_limit",
+    [promotionId],
+  );
+  if (!updateRes.affectedRows) {
+    const err = new Error("Mã giảm giá đã hết lượt sử dụng");
+    err.statusCode = 400;
+    throw err;
+  }
   await executor.query(
     `INSERT INTO promotion_usages (promotion_id, user_id, customer_email, booking_id) VALUES (?, ?, ?, ?)`,
     [promotionId, userId || null, String(email || "").trim().toLowerCase(), bookingId],
