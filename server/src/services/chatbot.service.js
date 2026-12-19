@@ -136,22 +136,7 @@ export const buildSystemPrompt = (contextText, hotline = "") => {
   ].join("\n");
 };
 
-const defaultAnthropicClient = async ({ systemPrompt, userMessage, history = [] }) => {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  const model = process.env.ANTHROPIC_MODEL;
-
-  if (!apiKey || !model) {
-    const err = new Error("ANTHROPIC_API_KEY or ANTHROPIC_MODEL is not configured");
-    err.code = "AI_NOT_CONFIGURED";
-    throw err;
-  }
-
-  const timeoutMs = Number.parseInt(process.env.CHATBOT_AI_TIMEOUT_MS, 10) || DEFAULT_TIMEOUT_MS;
-  const maxTokens = Number.parseInt(process.env.CHATBOT_AI_MAX_TOKENS, 10) || DEFAULT_MAX_TOKENS;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+const buildRecentMessages = (history = [], userMessage) => {
   const recentMessages = [];
   for (const m of history.slice(-6)) {
     if (!m || !m.content) continue;
@@ -162,39 +147,141 @@ const defaultAnthropicClient = async ({ systemPrompt, userMessage, history = [] 
     role: "user",
     content: `<customer_message>\n${userMessage}\n</customer_message>`,
   });
+  return recentMessages;
+};
+
+const callAnthropicProvider = async ({ systemPrompt, recentMessages, maxTokens, signal }) => {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const model = process.env.ANTHROPIC_MODEL;
+
+  if (!apiKey || !model) {
+    const err = new Error("ANTHROPIC_API_KEY or ANTHROPIC_MODEL is not configured");
+    err.code = "AI_NOT_CONFIGURED";
+    throw err;
+  }
+
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      system: systemPrompt,
+      messages: recentMessages,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const err = new Error(`Anthropic API HTTP ${response.status}`);
+    err.code = "AI_HTTP_ERROR";
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  return Array.isArray(data?.content)
+    ? data.content
+        .filter((b) => b?.type === "text" && typeof b.text === "string")
+        .map((b) => b.text)
+        .join("\n")
+        .trim()
+    : "";
+};
+
+const callOllamaProvider = async ({ systemPrompt, recentMessages, maxTokens, signal }) => {
+  const baseUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
+  const model = process.env.OLLAMA_MODEL;
+
+  if (!model) {
+    const err = new Error("OLLAMA_MODEL is not configured");
+    err.code = "AI_NOT_CONFIGURED";
+    throw err;
+  }
+
+  const response = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      options: { num_predict: maxTokens },
+      messages: [{ role: "system", content: systemPrompt }, ...recentMessages],
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const err = new Error(`Ollama API HTTP ${response.status}`);
+    err.code = "AI_HTTP_ERROR";
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  return typeof data?.message?.content === "string" ? data.message.content.trim() : "";
+};
+
+const callOpenAiCompatibleProvider = async ({ systemPrompt, recentMessages, maxTokens, signal }) => {
+  const baseUrl = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+  const apiKey = process.env.OPENAI_API_KEY;
+  const model = process.env.OPENAI_MODEL;
+
+  if (!apiKey || !model) {
+    const err = new Error("OPENAI_API_KEY or OPENAI_MODEL is not configured");
+    err.code = "AI_NOT_CONFIGURED";
+    throw err;
+  }
+
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      messages: [{ role: "system", content: systemPrompt }, ...recentMessages],
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const err = new Error(`OpenAI-compatible API HTTP ${response.status}`);
+    err.code = "AI_HTTP_ERROR";
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  return typeof data?.choices?.[0]?.message?.content === "string"
+    ? data.choices[0].message.content.trim()
+    : "";
+};
+
+const defaultAiClient = async ({ systemPrompt, userMessage, history = [] }) => {
+  const provider = String(process.env.CHATBOT_AI_PROVIDER || "anthropic").trim().toLowerCase();
+  const timeoutMs = Number.parseInt(process.env.CHATBOT_AI_TIMEOUT_MS, 10) || DEFAULT_TIMEOUT_MS;
+  const maxTokens = Number.parseInt(process.env.CHATBOT_AI_MAX_TOKENS, 10) || DEFAULT_MAX_TOKENS;
+  const recentMessages = buildRecentMessages(history, userMessage);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens,
-        system: systemPrompt,
-        messages: recentMessages,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      const err = new Error(`Anthropic API HTTP ${response.status}`);
-      err.code = "AI_HTTP_ERROR";
-      err.status = response.status;
-      throw err;
+    let text = "";
+    if (provider === "ollama") {
+      text = await callOllamaProvider({ systemPrompt, recentMessages, maxTokens, signal: controller.signal });
+    } else if (provider === "openai") {
+      text = await callOpenAiCompatibleProvider({ systemPrompt, recentMessages, maxTokens, signal: controller.signal });
+    } else {
+      text = await callAnthropicProvider({ systemPrompt, recentMessages, maxTokens, signal: controller.signal });
     }
-
-    const data = await response.json();
-    const text = Array.isArray(data?.content)
-      ? data.content
-          .filter((b) => b?.type === "text" && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n")
-          .trim()
-      : "";
 
     if (!text) {
       const err = new Error("Empty response from AI provider");
@@ -211,6 +298,6 @@ const defaultAnthropicClient = async ({ systemPrompt, userMessage, history = [] 
 export const generateAiReply = async ({ userMessage, history = [], hotline = "" }) => {
   const contextText = await buildCatalogContext();
   const systemPrompt = buildSystemPrompt(contextText, hotline);
-  const client = injectedAiClient || defaultAnthropicClient;
+  const client = injectedAiClient || defaultAiClient;
   return client({ systemPrompt, userMessage, history });
 };
