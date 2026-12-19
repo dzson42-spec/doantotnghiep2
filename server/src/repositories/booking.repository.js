@@ -309,7 +309,8 @@ export const getSeatMapForShowtime = async (showtimeId) => {
     }
   } else {
     const pool = getPool();
-    await pool.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+    const now = new Date();
+    await pool.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= ?", [showtimeId, now]);
     const [bRows] = await pool.query(
       `SELECT seat_labels FROM bookings WHERE showtime_id = ? AND status IN ('held', 'pending', 'paid', 'confirmed', 'used')`,
       [showtimeId],
@@ -318,8 +319,8 @@ export const getSeatMapForShowtime = async (showtimeId) => {
       parseJsonField(r.seat_labels, []).forEach((s) => bookedSeats.add(String(s).toUpperCase()));
     }
     const [lRows] = await pool.query(
-      `SELECT seat_id FROM seat_locks WHERE showtime_id = ? AND expires_at > NOW()`,
-      [showtimeId],
+      `SELECT seat_id FROM seat_locks WHERE showtime_id = ? AND expires_at > ?`,
+      [showtimeId, now],
     );
     for (const r of lRows) {
       heldSeats.add(String(r.seat_id).toUpperCase());
@@ -418,7 +419,9 @@ export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken 
     try {
       await conn.beginTransaction();
 
-      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+      const nowDate = new Date(now);
+      const lockExpiresAt = new Date(expiresAt);
+      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= ?", [showtimeId, nowDate]);
       await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND hold_token = ?", [showtimeId, token]);
 
       const [bookedRows] = await conn.query(
@@ -440,8 +443,8 @@ export const holdSeats = async ({ showtimeId, seatIds, userId = null, holdToken 
         try {
           await conn.query(
             `INSERT INTO seat_locks (showtime_id, seat_id, hold_token, user_id, expires_at)
-             VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
-            [showtimeId, sid, token, userId ? String(userId) : null],
+             VALUES (?, ?, ?, ?, ?)`,
+            [showtimeId, sid, token, userId ? String(userId) : null, lockExpiresAt],
           );
         } catch (insertErr) {
           if (insertErr?.code === "ER_DUP_ENTRY") {
@@ -650,7 +653,8 @@ export const createServerPricedBooking = async ({
     try {
       await conn.beginTransaction();
 
-      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= NOW()", [showtimeId]);
+      const nowDate = new Date();
+      await conn.query("DELETE FROM seat_locks WHERE showtime_id = ? AND expires_at <= ?", [showtimeId, nowDate]);
 
       if (holdToken) {
         const [ownedLocks] = await conn.query(
@@ -724,7 +728,7 @@ export const createServerPricedBooking = async ({
       const qrToken = signQrToken({ bookingCode, showtimeId: showtime.id });
       const paymentRef = `PAY_${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
       const isCash = String(paymentMethod || "").toLowerCase() === "cash";
-      const bookingExpiresAt = isCash ? null : new Date(Date.now() + ONLINE_PAYMENT_TTL_MS);
+      const bookingExpiresAt = isCash ? null : new Date(nowDate.getTime() + ONLINE_PAYMENT_TTL_MS);
 
       await conn.query(
         `INSERT INTO bookings (
